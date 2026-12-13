@@ -10,6 +10,37 @@ A ground-up modernization of Dr. Klaus Stammler's BGR **SeismicHandler Motif (`S
 
 ---
 
+## Screenshots
+
+### Main Waveform Workspace & Magnifier
+![Main Waveform Workspace](docs/screenshots/main_workspace.png)
+*Multi-trace GRF array section (`GRF_031102_0225.GSE`, `Z`/`N`/`E` component colors) with `BP 0.5–2.5 Hz` filter, synchronized Magnifier zoom window, Phase Picking dock, and Event Parameters.*
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Fit Diagnostics — Travel-Time Residuals &amp; 95% Error Ellipse</strong><br/>
+      <img src="docs/screenshots/fit_diagnostics_location.png" alt="Fit Diagnostics Location" width="100%"/>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Focal Mechanism &amp; Moment Tensor (USGS SKHASH + Pyrocko)</strong><br/>
+      <img src="docs/screenshots/fit_diagnostics_focal.png" alt="Focal Mechanism Beachball" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Wideband Array FK Analysis &amp; Slowness Calibration</strong><br/>
+      <img src="docs/screenshots/fk_analysis.png" alt="Wideband FK Analysis" width="100%"/>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Interactive World Map — Stations, Events &amp; Ray Paths</strong><br/>
+      <img src="docs/screenshots/world_map.png" alt="Interactive World Map" width="100%"/>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Key Features
 
 ### Waveform Display, Reporting & Guided Workflow
@@ -124,6 +155,8 @@ shm-modern/
 ├── scripts/
 │   ├── setup.sh               # One-command fresh-system setup (.venv, deps, NonLinLoc)
 │   └── install_nonlinloc.sh   # Build NonLinLoc (Vel2Grid, Grid2Time, NLLoc) into .venv/bin
+├── docs/
+│   └── screenshots/           # Showcase UI screenshots for README.md
 ├── sh/                        # Bundled SHM reference tables, filters & sample waveforms
 │   ├── inputs/                # STATINF.DAT, STATLOC.DAT, sensitivities, calibration, .TTT tables, F-E data
 │   ├── source/earthloc.c      # Flinn-Engdahl 1995 region table source
