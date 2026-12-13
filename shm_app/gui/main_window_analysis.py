@@ -48,15 +48,17 @@ class _MainWindowAnalysisMixin:
     """Seismological analysis, interactive fit-diagnostic recomputation, and summary actions."""
 
     def _spectrum_window_for(self, tr: Trace) -> Tuple[float, float]:
-        """Magnifier window converted to trace-relative seconds (clamped to the trace)."""
+        """Magnifier window (or active view span when Magnifier is off) in trace-relative seconds."""
         cv = self.main_canvas
+        w_lo, w_hi = (cv.mag_t_lo, cv.mag_t_hi) if cv.magnifier_enabled else cv.active_time_span()
         rel_start = tr.start_epoch + tr.display_offset - cv.reference_epoch()
-        lo = max(0.0, cv.mag_t_lo - rel_start)
-        hi = min(tr.duration, cv.mag_t_hi - rel_start)
+        lo = max(0.0, w_lo - rel_start)
+        hi = min(tr.duration, w_hi - rel_start)
         return lo, hi
 
     def _add_spectra(self, traces: List[Trace]) -> None:
         cv = self.main_canvas
+        w_lo, w_hi = (cv.mag_t_lo, cv.mag_t_hi) if cv.magnifier_enabled else cv.active_time_span()
         items = []
         skipped = []
         for tr in traces:
@@ -64,7 +66,7 @@ class _MainWindowAnalysisMixin:
             if hi - lo < 8 * tr.delta:
                 skipped.append(f"{tr.station} {tr.channel3}")
                 continue
-            label = f"{tr.station} {tr.channel3}  [{cv.mag_t_lo:.1f}..{cv.mag_t_hi:.1f} s]"
+            label = f"{tr.station} {tr.channel3}  [{w_lo:.1f}..{w_hi:.1f} s]"
             items.append((tr, lo, hi, label))
         if not items:
             self.status_bar.showMessage(
@@ -220,7 +222,11 @@ class _MainWindowAnalysisMixin:
             self._append_console_log(msg)
             self.status_bar.showMessage(msg, 6000)
             self._exec_engine_checked("PICK ALL", title="Auto Pick")
+        self.engine.last_plane_wave_diagnostic = None
         self._exec_engine_checked(f"LOCATE {ph}", title="Plane Wave Location")
+        diag = getattr(self.engine, "last_plane_wave_diagnostic", None)
+        if diag is not None:
+            self.fit_bridge.fitDiagnosticAvailable.emit(diag)
         self.refresh_views()
 
     def action_locate_by_slowness(self) -> None:
@@ -265,6 +271,10 @@ class _MainWindowAnalysisMixin:
         """Open or show the dockable Fit Diagnostics Window and compute initial diagnostics."""
         self.fit_dock.show()
         self.fit_dock.raise_()
+        last_pw = getattr(self.engine, "last_plane_wave_diagnostic", None)
+        if last_pw is not None:
+            self.fit_bridge.fitDiagnosticAvailable.emit(last_pw)
+            return
         all_picks = [pk for tr in self.engine.visible_traces() for pk in tr.picks if pk.onset and pk.station]
         if not all_picks:
             all_picks = [pk for tr in self.engine.traces for pk in tr.picks if pk.onset and pk.station]
@@ -448,7 +458,67 @@ class _MainWindowAnalysisMixin:
                 self._append_console_log(f"Re-fit error: {exc}")
             return
 
-        if fit_type in (FitType.FK_SEMBLANCE, FitType.PLANE_WAVE):
+        if fit_type == FitType.PLANE_WAVE:
+            from shm_app.seismology.array_loc import build_plane_wave_fit_diagnostic, plane_wave_locate
+
+            ph = self.phase_panel.active_phase
+            picked_traces = []
+            arr_times = []
+            seen_sta: set[str] = set()
+            for tr in self.engine.visible_traces():
+                if tr.station.strip().upper() in excluded_upper:
+                    continue
+                pk = tr.get_pick(ph)
+                if pk is not None and pk.onset and tr.station not in seen_sta:
+                    seen_sta.add(tr.station)
+                    picked_traces.append(tr)
+                    arr_times.append(pk.onset_epoch)
+            if len(picked_traces) < 3:
+                self._append_console_log(
+                    f"Cannot recompute Plane Wave Fit: need at least 3 active '{ph}' picks (found {len(picked_traces)})."
+                )
+                return
+            try:
+                coords = self.config.relative_xy_km([t.station for t in picked_traces], ref_station="CENTRE")
+                res = plane_wave_locate(
+                    arr_times,
+                    [c[0] for c in coords],
+                    [c[1] for c in coords],
+                    elev_m=[c[2] for c in coords],
+                    vp_kms=[c[3] for c in coords],
+                    dt=picked_traces[0].delta,
+                    calib_table=getattr(self.engine, "calib_table", None),
+                    stations=[t.station for t in picked_traces],
+                    config=self.config,
+                )
+                for tr, resid in zip(picked_traces, res["residuals"]):
+                    pk = tr.get_pick(ph)
+                    if pk:
+                        pk.resid = resid
+                        pk.slowness = res["slowness"]
+                        pk.beam_azim = res["azimuth"]
+                diag = build_plane_wave_fit_diagnostic(
+                    res=res,
+                    stations=[t.station for t in picked_traces],
+                    arrival_times=arr_times,
+                    x_km=[c[0] for c in coords],
+                    y_km=[c[1] for c in coords],
+                    phase=ph,
+                    channels=[t.channel3 for t in picked_traces],
+                )
+                self.engine.last_plane_wave_diagnostic = diag
+                self.fit_bridge.fitDiagnosticAvailable.emit(diag)
+                vel = 111.1949266 / res["slowness"] if res["slowness"] > 1e-6 else 0.0
+                self._append_console_log(
+                    f"Re-fit Plane Wave ({len(picked_traces)} stations): BAZ = {res['azimuth']:.1f} +/- {res['d_azimuth']:.1f} deg, "
+                    f"Slowness = {res['slowness']:.2f} +/- {res['d_slowness']:.2f} s/deg (v = {vel:.2f} km/s), RMSE = {diag.rmse:.2f} s"
+                )
+                self.refresh_views()
+            except Exception as exc:
+                self._append_console_log(f"Plane-wave re-fit error: {exc}")
+            return
+
+        if fit_type == FitType.FK_SEMBLANCE:
             vis = [
                 tr.copy()
                 for tr in self.engine.visible_traces()
@@ -737,6 +807,104 @@ class _MainWindowAnalysisMixin:
     def action_compute_magnitudes(self, prefer: str = "ALL") -> None:
         self._exec_engine_checked(f"MAG {self.phase_panel.active_phase}", title="Compute Magnitudes")
         self.refresh_views()
+
+    def action_open_ml_dialog(self) -> None:
+        from shm_app.gui.dialog_ml import LocalMagnitudeDialog
+
+        dlg = self._find_open_dialog(LocalMagnitudeDialog)
+        if dlg is None:
+            dlg = LocalMagnitudeDialog(self.engine, parent=self)
+            dlg.pickModeToggled.connect(self._set_ml_pick_mode)
+            dlg.applyWoodAndersonRequested.connect(self._apply_woodand_for_ml)
+            dlg.traceSelected.connect(self._on_ml_trace_selected)
+            dlg.measurementsChanged.connect(self._on_ml_measurements_changed)
+            self._show_nonmodal(dlg)
+        else:
+            dlg.refresh()
+            self._raise_nonmodal(dlg)
+        self._set_ml_pick_mode(True)
+
+    def _set_ml_pick_mode(self, enabled: bool) -> None:
+        val = bool(enabled)
+        self.main_canvas.set_ml_pick_mode(val)
+        self.mag_canvas.set_ml_pick_mode(val)
+        from shm_app.gui.dialog_ml import LocalMagnitudeDialog
+
+        dlg = self._find_open_dialog(LocalMagnitudeDialog)
+        if dlg is not None:
+            dlg.set_pick_mode_checked(val)
+        if val:
+            self.status_bar.showMessage(
+                "ML 2-Click Mode: Click window start and end on a horizontal trace (1 = re-arm, Esc = exit).",
+                6000,
+            )
+        else:
+            self.status_bar.showMessage("Exited ML 2-Click Mode.", 2500)
+
+    def _on_canvas_ml_mode_changed(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if self.main_canvas.ml_pick_mode != val:
+            self.main_canvas.set_ml_pick_mode(val)
+        if self.mag_canvas.ml_pick_mode != val:
+            self.mag_canvas.set_ml_pick_mode(val)
+        from shm_app.gui.dialog_ml import LocalMagnitudeDialog
+
+        dlg = self._find_open_dialog(LocalMagnitudeDialog)
+        if dlg is not None:
+            dlg.set_pick_mode_checked(val)
+
+    def _apply_woodand_for_ml(self) -> None:
+        self._push_undo("Filter WOODAND")
+        self.engine.apply_filter_to_traces("WOODAND", visible_only=True)
+        self.refresh_views()
+        self._append_console_log("Applied Wood-Anderson simulation filter (WOODAND) to visible traces.")
+        from shm_app.gui.dialog_ml import LocalMagnitudeDialog
+
+        dlg = self._find_open_dialog(LocalMagnitudeDialog)
+        if dlg is not None:
+            dlg.refresh()
+
+    def _on_ml_trace_selected(self, trace_idx: int) -> None:
+        if 0 <= trace_idx < len(self.engine.traces):
+            self.main_canvas.mag_trace_idx = trace_idx
+            self.refresh_views(reset_time=False)
+
+    def _on_ml_measurements_changed(self) -> None:
+        self.refresh_views(reset_time=False)
+
+    def _on_ml_window_selected(self, trace_idx: int, rel_lo: float, rel_hi: float) -> None:
+        from shm_app.gui.dialog_ml import LocalMagnitudeDialog
+
+        dlg = self._find_open_dialog(LocalMagnitudeDialog)
+        use_iaspei = dlg.use_iaspei() if dlg is not None else (getattr(self.engine, "ml_formula", "richter") == "iaspei")
+        amp_mode = dlg.amp_mode() if dlg is not None else "ZERO"
+        avg_pair = dlg.average_pair() if dlg is not None else False
+
+        self._push_undo("Measure ml")
+        res = self.engine.measure_amplitude_magnitudes(
+            trace_idx,
+            rel_lo,
+            rel_hi,
+            ml_only=True,
+            mode=amp_mode,
+            use_iaspei=use_iaspei,
+            average_horizontal_pair=avg_pair,
+        )
+        if res is None:
+            return
+        self.refresh_views(reset_time=False)
+        if dlg is not None:
+            dlg.refresh()
+
+        comp_note = " (Note: Z-comp — prefer horizontal N/E for ml)" if str(res.get("comp", "")).upper() == "Z" else ""
+        std_txt = f" ± {res['d_ml']:.2f}" if res["d_ml"] > 0 else ""
+        msg = (
+            f"ml ({res['station']} {res['comp']}, R={res['dist_km']:.1f} km): "
+            f"A_WA={res['ampl_wa_mm']:.3f} mm ({res['ampl_nm']:.1f} nm) -> ml={res['ml']:.2f} | "
+            f"Mean ml={res['mean_ml']:.2f}{std_txt} ({res['n_stations']} sta){comp_note}"
+        )
+        self._append_console_log(msg)
+        self.status_bar.showMessage(msg, 7000)
 
 
     def action_open_pmotion_dialog(self) -> None:

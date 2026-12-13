@@ -358,6 +358,41 @@ class _FitDialogPlotsMixin:
                 ax_fk.legend(loc="upper right", fontsize=7, facecolor="#161b22", edgecolor="#30363d", labelcolor="#e6edf3")
             safe_tight_layout(self.fig_fk, self.canvas_fk)
             self.canvas_fk.draw()
+        elif (
+            result.fit_type == FitType.PLANE_WAVE
+            and ctx.get("station_x_km")
+            and ctx.get("station_y_km")
+            and ctx.get("station_residuals_s")
+        ):
+            self.fig_fk.clear()
+            ax_arr = self.fig_fk.add_subplot(111)
+            self._style_dark_axes(ax_arr)
+            xs = np.asarray(ctx["station_x_km"], dtype=np.float64)
+            ys = np.asarray(ctx["station_y_km"], dtype=np.float64)
+            rs = np.asarray(ctx["station_residuals_s"], dtype=np.float64)
+            names = list(ctx.get("station_names", []))
+            vmax = max(1.0, float(np.nanmax(np.abs(rs)))) if rs.size else 1.0
+            sc = ax_arr.scatter(xs, ys, c=rs, cmap="coolwarm", vmin=-vmax, vmax=vmax, s=65, edgecolors="#e6edf3", linewidths=0.7, zorder=4)
+            for idx, (x_i, y_i) in enumerate(zip(xs, ys)):
+                lbl = names[idx] if idx < len(names) else f"S{idx + 1}"
+                ax_arr.annotate(lbl, (x_i, y_i), xytext=(4, 3), textcoords="offset points", color="#e6edf3", fontsize=7)
+            cbar = self.fig_fk.colorbar(sc, ax=ax_arr, fraction=0.046, pad=0.04)
+            cbar.set_label("Residual (s)", color="#8b949e", fontsize=8)
+            cbar.ax.tick_params(colors="#8b949e", labelsize=7)
+            slo_disp = ctx.get("cal_slowness", ctx.get("raw_slowness", 0.0))
+            baz_disp = ctx.get("cal_baz", ctx.get("raw_baz", 0.0))
+            vel_disp = ctx.get("apparent_velocity_kms", 0.0)
+            ax_arr.set_title(
+                f"Array Geometry & Residuals — s={float(slo_disp):.2f} s/deg (v={float(vel_disp):.2f} km/s), BAZ={float(baz_disp):.1f}°",
+                color="#e6edf3",
+                fontsize=8,
+            )
+            ax_arr.set_xlabel("East Offset (km)", color="#8b949e", fontsize=8)
+            ax_arr.set_ylabel("North Offset (km)", color="#8b949e", fontsize=8)
+            ax_arr.set_aspect("equal", adjustable="datalim")
+            ax_arr.grid(True, color="#21262d", linestyle="--", linewidth=0.6)
+            safe_tight_layout(self.fig_fk, self.canvas_fk)
+            self.canvas_fk.draw()
         else:
             self._draw_empty_placeholder(
                 self.fig_fk,
@@ -431,6 +466,27 @@ class _FitDialogPlotsMixin:
                 ax_cc.set_title("Channel Coherence CC_m (Red: CC < 0.70)", color="#e6edf3", fontsize=8)
                 ax_cc.legend(loc="lower right", fontsize=7, facecolor="#161b22", edgecolor="#30363d", labelcolor="#e6edf3")
 
+            safe_tight_layout(self.fig_beam_res, self.canvas_beam_res)
+            self.canvas_beam_res.draw()
+        elif result.fit_type == FitType.PLANE_WAVE and result.residuals:
+            self.fig_beam_res.clear()
+            ax_r = self.fig_beam_res.add_subplot(111)
+            self._style_dark_axes(ax_r)
+            st_names = [ent.station or ent.identifier for ent in result.residuals]
+            st_res = [float(ent.residual) for ent in result.residuals]
+            bar_colors = ["#f85149" if ent.is_outlier else "#58a6ff" for ent in result.residuals]
+            x_idx = np.arange(len(st_names))
+            ax_r.bar(x_idx, st_res, color=bar_colors, edgecolor="#30363d", width=0.72)
+            ax_r.axhline(0.0, color="#8b949e", linewidth=0.9)
+            ax_r.set_xticks(x_idx)
+            ax_r.set_xticklabels(st_names, color="#8b949e", fontsize=7, rotation=35, ha="right")
+            ax_r.set_ylabel("Arrival Residual t_obs - t_pred (s)", color="#8b949e", fontsize=8)
+            ax_r.set_title(
+                f"Per-Station Plane-Wave Residuals (RMSE = {result.rmse:.2f} s; Red = Outlier)",
+                color="#e6edf3",
+                fontsize=8,
+            )
+            ax_r.grid(True, axis="y", color="#21262d", linestyle="--", linewidth=0.6)
             safe_tight_layout(self.fig_beam_res, self.canvas_beam_res)
             self.canvas_beam_res.draw()
         else:
@@ -614,7 +670,7 @@ class _FitDialogPlotsMixin:
             self._draw_empty_placeholder(
                 self.fig_beachball,
                 self.canvas_beachball,
-                "No Focal Mechanism Beachball\nRun First-Motion Solver (M-25)",
+                "No Focal Mechanism Beachball\nRun First-Motion Solver",
             )
             self.lbl_fm_summary.setText("Focal Mechanism: No beachball solution loaded")
             return

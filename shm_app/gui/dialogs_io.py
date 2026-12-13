@@ -32,6 +32,7 @@ from shm_app.core.config_station import (
 from shm_app.core.models import Trace
 from shm_app.core.time_utils import parse_sh_time
 from shm_app.gui.dialog_seedlink import SeedLinkStreamDialog
+from shm_app.gui.collapsible import CollapsibleSection
 from shm_app.gui.help_texts import register_tutorial_help
 from shm_app.gui.ui_helpers import apply_c_locale, disable_button_autodefault
 from shm_app.io.ascii_io import read_ascii_file
@@ -46,91 +47,23 @@ class ReadDataDialog(QDialog):
 
     def __init__(self, config: Optional[SHMConfig] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Read Waveforms (Mini-SEED / SFD / GSE / Q-File)")
-        self.resize(780, 560)
+        self.setWindowTitle("Open Waveforms")
+        self.resize(740, 440)
         self.config = config or get_config()
         self.loaded_traces: List[Trace] = []
         self.append_mode: bool = False
 
         layout = QVBoxLayout(self)
+        layout.setSpacing(8)
 
-        # Quick-load bar for bundled SHM example datasets
-        grp_ex = QGroupBox("Bundled SHM Example Datasets (One-Click Load)")
-        ex_grid = QGridLayout(grp_ex)
-        ex_grid.setSpacing(6)
+        # 1. Data Source, Streams & Time Window FIRST
         mseed_ex_dir = os.path.join(self.config.data_examples_dir, "mseed")
         grf_gse_path = os.path.join(self.config.data_examples_dir, "gse", "GRF_031102_0225.GSE")
         grsn1_gse_path = os.path.join(self.config.data_examples_dir, "gse", "GRSN_031002_2334.GSE")
         grsn2_gse_path = os.path.join(self.config.data_examples_dir, "gse", "GRSN_031102_0224.GSE")
         missing_ex_tip = "Requires external SHM_ROOT data-examples/ (not found)"
 
-        self.btn_ex_mseed = QPushButton("Load GRSN+GRF Mini-SEED (02-Nov-2003)")
-        self.btn_ex_mseed.clicked.connect(self._load_example_mseed)
-        self.btn_ex_grf_gse = QPushButton("Load GRF Array GSE (02-Nov-2003 02:25)")
-        self.btn_ex_grf_gse.clicked.connect(lambda: self._load_example_gse("GRF_031102_0225.GSE"))
-        self.btn_ex_grsn1 = QPushButton("Load GRSN GSE (02-Oct-2003 23:34)")
-        self.btn_ex_grsn1.clicked.connect(lambda: self._load_example_gse("GRSN_031002_2334.GSE"))
-        self.btn_ex_grsn2 = QPushButton("Load GRSN GSE (02-Nov-2003 02:24)")
-        self.btn_ex_grsn2.clicked.connect(lambda: self._load_example_gse("GRSN_031102_0224.GSE"))
-
-        ex_targets = (
-            (self.btn_ex_mseed, os.path.isdir(mseed_ex_dir)),
-            (self.btn_ex_grf_gse, os.path.isfile(grf_gse_path)),
-            (self.btn_ex_grsn1, os.path.isfile(grsn1_gse_path)),
-            (self.btn_ex_grsn2, os.path.isfile(grsn2_gse_path)),
-        )
-        for btn, available in ex_targets:
-            btn.setEnabled(available)
-            if not available:
-                btn.setToolTip(missing_ex_tip)
-        if not any(avail for _, avail in ex_targets):
-            grp_ex.setTitle("Bundled SHM Example Datasets (Requires external SHM_ROOT data-examples/ — not found)")
-
-        ex_grid.addWidget(self.btn_ex_mseed, 0, 0)
-        ex_grid.addWidget(self.btn_ex_grf_gse, 0, 1)
-        ex_grid.addWidget(self.btn_ex_grsn1, 1, 0)
-        ex_grid.addWidget(self.btn_ex_grsn2, 1, 1)
-        layout.addWidget(grp_ex)
-
-        # Station Matrix
-        grp_st = QGroupBox("Station Selection Matrix (GRF Array && GRSN Regional Network)")
-        st_v = QVBoxLayout(grp_st)
-        st_grid = QGridLayout()
-        st_grid.setSpacing(4)
-
-        default_stations = [*GRF_STATIONS, *SHM_READ_REGIONAL_STATIONS]
-        grf_set = set(GRF_STATIONS)
-        self.station_checks: Dict[str, QCheckBox] = {}
-        for idx, st in enumerate(default_stations):
-            cb = QCheckBox(st.upper())
-            cb.setChecked(True)
-            self.station_checks[st.upper()] = cb
-            st_grid.addWidget(cb, idx // 9, idx % 9)
-        st_v.addLayout(st_grid)
-
-        st_btns = QHBoxLayout()
-        btn_all_on = QPushButton("All On")
-        btn_all_on.clicked.connect(lambda: [c.setChecked(True) for c in self.station_checks.values()])
-        btn_all_off = QPushButton("All Off")
-        btn_all_off.clicked.connect(lambda: [c.setChecked(False) for c in self.station_checks.values()])
-        btn_grf_only = QPushButton("GRF Array Only")
-        btn_grf_only.clicked.connect(
-            lambda: [c.setChecked(k in grf_set) for k, c in self.station_checks.items()]
-        )
-        btn_grsn_only = QPushButton("GRSN Only")
-        btn_grsn_only.clicked.connect(
-            lambda: [c.setChecked(k not in grf_set) for k, c in self.station_checks.items()]
-        )
-        st_btns.addWidget(btn_all_on)
-        st_btns.addWidget(btn_all_off)
-        st_btns.addWidget(btn_grf_only)
-        st_btns.addWidget(btn_grsn_only)
-        st_btns.addStretch(1)
-        st_v.addLayout(st_btns)
-        layout.addWidget(grp_st)
-
-        # Channel, Component, Time Window, and File Path
-        grp_opt = QGroupBox("Stream && Time Window Parameters")
+        grp_opt = QGroupBox("Data Source && Stream Options")
         form = QFormLayout(grp_opt)
 
         path_h = QHBoxLayout()
@@ -184,15 +117,98 @@ class ReadDataDialog(QDialog):
         form.addRow("Time Window:", time_grid)
         layout.addWidget(grp_opt)
 
+        # 2. Collapsible Station Filter Matrix
+        default_stations = [*GRF_STATIONS, *SHM_READ_REGIONAL_STATIONS]
+        grf_set = set(GRF_STATIONS)
+        self.sec_stations = CollapsibleSection(
+            "Station Filter (GRF && GRSN)",
+            expanded=False,
+            summary=f"All {len(default_stations)} selected",
+        )
+        st_grid = QGridLayout()
+        st_grid.setSpacing(4)
+        self.station_checks: Dict[str, QCheckBox] = {}
+        for idx, st in enumerate(default_stations):
+            cb = QCheckBox(st.upper())
+            cb.setChecked(True)
+            cb.toggled.connect(self._update_station_summary)
+            self.station_checks[st.upper()] = cb
+            st_grid.addWidget(cb, idx // 9, idx % 9)
+        self.sec_stations.add_layout(st_grid)
+
+        st_btns = QHBoxLayout()
+        btn_all_on = QPushButton("All On")
+        btn_all_on.clicked.connect(lambda: [c.setChecked(True) for c in self.station_checks.values()])
+        btn_all_off = QPushButton("All Off")
+        btn_all_off.clicked.connect(lambda: [c.setChecked(False) for c in self.station_checks.values()])
+        btn_grf_only = QPushButton("GRF Array Only")
+        btn_grf_only.clicked.connect(
+            lambda: [c.setChecked(k in grf_set) for k, c in self.station_checks.items()]
+        )
+        btn_grsn_only = QPushButton("GRSN Only")
+        btn_grsn_only.clicked.connect(
+            lambda: [c.setChecked(k not in grf_set) for k, c in self.station_checks.items()]
+        )
+        st_btns.addWidget(btn_all_on)
+        st_btns.addWidget(btn_all_off)
+        st_btns.addWidget(btn_grf_only)
+        st_btns.addWidget(btn_grsn_only)
+        st_btns.addStretch(1)
+        self.sec_stations.add_layout(st_btns)
+        layout.addWidget(self.sec_stations)
+
+        # 3. Collapsible Bundled Sample Datasets
+        self.sec_examples = CollapsibleSection(
+            "Bundled Sample Datasets",
+            expanded=False,
+            summary="GRF / GRSN examples",
+        )
+        ex_grid = QGridLayout()
+        ex_grid.setSpacing(6)
+        self.btn_ex_mseed = QPushButton("Load GRSN+GRF Mini-SEED (02-Nov-2003)")
+        self.btn_ex_mseed.clicked.connect(self._load_example_mseed)
+        self.btn_ex_grf_gse = QPushButton("Load GRF Array GSE (02-Nov-2003 02:25)")
+        self.btn_ex_grf_gse.clicked.connect(lambda: self._load_example_gse("GRF_031102_0225.GSE"))
+        self.btn_ex_grsn1 = QPushButton("Load GRSN GSE (02-Oct-2003 23:34)")
+        self.btn_ex_grsn1.clicked.connect(lambda: self._load_example_gse("GRSN_031002_2334.GSE"))
+        self.btn_ex_grsn2 = QPushButton("Load GRSN GSE (02-Nov-2003 02:24)")
+        self.btn_ex_grsn2.clicked.connect(lambda: self._load_example_gse("GRSN_031102_0224.GSE"))
+
+        ex_targets = (
+            (self.btn_ex_mseed, os.path.isdir(mseed_ex_dir)),
+            (self.btn_ex_grf_gse, os.path.isfile(grf_gse_path)),
+            (self.btn_ex_grsn1, os.path.isfile(grsn1_gse_path)),
+            (self.btn_ex_grsn2, os.path.isfile(grsn2_gse_path)),
+        )
+        for btn, available in ex_targets:
+            btn.setEnabled(available)
+            if not available:
+                btn.setToolTip(missing_ex_tip)
+        if not any(avail for _, avail in ex_targets):
+            self.sec_examples.set_summary("Requires external data-examples/")
+
+        ex_grid.addWidget(self.btn_ex_mseed, 0, 0)
+        ex_grid.addWidget(self.btn_ex_grf_gse, 0, 1)
+        ex_grid.addWidget(self.btn_ex_grsn1, 1, 0)
+        ex_grid.addWidget(self.btn_ex_grsn2, 1, 1)
+        self.sec_examples.add_layout(ex_grid)
+        layout.addWidget(self.sec_examples)
+
+        layout.addStretch(1)
+
         # Dialog action buttons
         act_h = QHBoxLayout()
-        self.chk_keep = QCheckBox("Append to Existing Traces (Read Another)")
+        self.chk_keep = QCheckBox("Append to current traces")
         btn_sxml = QPushButton("Load StationXML...")
         btn_sxml.clicked.connect(self._load_stationxml_file)
         act_h.addWidget(self.chk_keep)
         act_h.addWidget(btn_sxml)
         act_h.addStretch(1)
-        btn_read = QPushButton("Read New / Selected")
+        btn_read = QPushButton("Open Waveforms")
+        btn_read.setStyleSheet(
+            "QPushButton { background-color: #1c2d42; color: #e6edf3; border: 1px solid #388bfd; font-weight: bold; padding: 5px 14px; }"
+            "QPushButton:hover { background-color: #264060; }"
+        )
         btn_read.clicked.connect(self._execute_read)
         btn_cancel = QPushButton("Cancel")
         btn_cancel.clicked.connect(self.reject)
@@ -210,6 +226,16 @@ class ReadDataDialog(QDialog):
         register_tutorial_help(self.chk_keep, "Append Mode", "dlg_read_append", "", "Append read traces to current workspace")
         disable_button_autodefault(self)
         apply_c_locale(self)
+
+    def _update_station_summary(self) -> None:
+        total = len(self.station_checks)
+        sel = sum(1 for c in self.station_checks.values() if c.isChecked())
+        if sel == total:
+            self.sec_stations.set_summary(f"All {total} selected")
+        elif sel == 0:
+            self.sec_stations.set_summary("None selected")
+        else:
+            self.sec_stations.set_summary(f"{sel}/{total} selected")
 
     def _on_full_duration_toggled(self, full_dur: bool) -> None:
         self.start_edit.setEnabled(not full_dur)

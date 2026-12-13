@@ -193,6 +193,126 @@ def plane_wave_locate(
     return out
 
 
+def build_plane_wave_fit_diagnostic(
+    res: Dict[str, Any],
+    stations: Sequence[str],
+    arrival_times: Sequence[float],
+    x_km: Sequence[float],
+    y_km: Sequence[float],
+    phase: str = "P",
+    channels: Optional[Sequence[str]] = None,
+) -> FitDiagnosticResult:
+    """Build a FitDiagnosticResult (FitType.PLANE_WAVE) from plane_wave_locate output."""
+    n = len(stations)
+    t_arr = np.asarray(arrival_times, dtype=np.float64)
+    t_mean = float(np.mean(t_arr)) if n > 0 else 0.0
+    t_rel = t_arr - t_mean
+    resids = [float(r) for r in res.get("residuals", [0.0] * n)]
+    res_arr = np.asarray(resids, dtype=np.float64)
+    rmse = float(np.sqrt(np.mean(res_arr ** 2))) if n > 0 else 0.0
+    mad = float(np.median(np.abs(res_arr))) if n > 0 else 0.0
+    sigma_est = max(0.05, 1.4826 * mad if mad > 1e-6 else rmse)
+    dof = max(0, n - 3)
+    chi2_red = float(np.sum((res_arr / sigma_est) ** 2) / max(1, dof)) if n > 0 else 0.0
+
+    residual_entries: List[ResidualEntry] = []
+    for i, sta in enumerate(stations):
+        r_i = resids[i] if i < len(resids) else 0.0
+        obs_i = float(t_rel[i]) if i < len(t_rel) else 0.0
+        calc_i = obs_i - r_i
+        norm_r = r_i / sigma_est if sigma_est > 1e-9 else 0.0
+        ch = channels[i] if (channels is not None and i < len(channels)) else "BHZ"
+        residual_entries.append(
+            ResidualEntry(
+                identifier=f"{sta}.{ch}.{phase}",
+                observed=obs_i,
+                calculated=calc_i,
+                residual=r_i,
+                normalized_residual=norm_r,
+                weight=1.0,
+                uncertainty=sigma_est,
+                station=str(sta),
+                phase=str(phase),
+                channel=str(ch),
+                is_outlier=abs(norm_r) > 2.5 or abs(r_i) > max(2.0, 2.0 * rmse),
+                extra_attributes={
+                    "x_km": float(x_km[i]) if i < len(x_km) else 0.0,
+                    "y_km": float(y_km[i]) if i < len(y_km) else 0.0,
+                },
+            )
+        )
+
+    slo = float(res.get("slowness", 0.0))
+    d_slo = float(res.get("d_slowness", 0.0))
+    baz = float(res.get("azimuth", 0.0))
+    d_baz = float(res.get("d_azimuth", 0.0))
+    vel_kms = (DEG_TO_KM / slo) if slo > 1e-6 else 0.0
+    d_vel = (DEG_TO_KM / (slo ** 2) * d_slo) if slo > 1e-6 else 0.0
+
+    params = {
+        "slowness": ParameterUncertainty(
+            name="slowness",
+            value=slo,
+            standard_error=d_slo,
+            confidence_interval_95=(slo - 1.96 * d_slo, slo + 1.96 * d_slo),
+            unit="s/deg",
+        ),
+        "backazimuth": ParameterUncertainty(
+            name="backazimuth",
+            value=baz,
+            standard_error=d_baz,
+            confidence_interval_95=(baz - 1.96 * d_baz, baz + 1.96 * d_baz),
+            unit="deg",
+        ),
+        "apparent_velocity": ParameterUncertainty(
+            name="apparent_velocity",
+            value=vel_kms,
+            standard_error=d_vel,
+            confidence_interval_95=(max(0.0, vel_kms - 1.96 * d_vel), vel_kms + 1.96 * d_vel),
+            unit="km/s",
+        ),
+    }
+
+    sx_deg = float(res.get("sx", 0.0)) * DEG_TO_KM
+    sy_deg = float(res.get("sy", 0.0)) * DEG_TO_KM
+    context: Dict[str, Any] = {
+        "phase": str(phase),
+        "n_stations": n,
+        "raw_slowness": float(res.get("raw_slowness", slo)),
+        "raw_baz": float(res.get("raw_azimuth", baz)),
+        "cal_slowness": slo,
+        "cal_baz": baz,
+        "calib_applied": bool(res.get("calib_applied", False)),
+        "raw_sx": float(res.get("raw_sx", res.get("sx", 0.0))) * DEG_TO_KM,
+        "raw_sy": float(res.get("raw_sy", res.get("sy", 0.0))) * DEG_TO_KM,
+        "cal_sx": sx_deg,
+        "cal_sy": sy_deg,
+        "apparent_velocity_kms": vel_kms,
+        "station_names": [str(s) for s in stations],
+        "station_x_km": [float(v) for v in x_km],
+        "station_y_km": [float(v) for v in y_km],
+        "station_residuals_s": resids,
+    }
+
+    outlier_count = sum(1 for ent in residual_entries if ent.is_outlier)
+    return FitDiagnosticResult(
+        fit_type=FitType.PLANE_WAVE,
+        title=f"Array Plane-Wave Fit ({phase}, {n} stations)",
+        converged=True,
+        iterations=2 if n >= 3 else 1,
+        dof=dof,
+        rmse=rmse,
+        wrmse=rmse,
+        mad=mad,
+        chi2_reduced=chi2_red,
+        residuals=residual_entries,
+        outlier_count=outlier_count,
+        parameters=params,
+        overlay_curves={},
+        context_data=context,
+    )
+
+
 def beam_delays_sec(
     x_km: List[float],
     y_km: List[float],

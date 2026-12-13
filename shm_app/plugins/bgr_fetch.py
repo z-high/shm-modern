@@ -1,14 +1,14 @@
-"""BGR EIDA FDSN-WS Mini-SEED waveform downloader plugin."""
+"""FDSN-WS Mini-SEED & StationXML waveform downloader plugin (with backward-compatible re-exports)."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 import os
 import re
-from typing import Callable, List, Optional, Sequence, Tuple, Union
+import threading
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 import urllib.error
-import urllib.parse
 import urllib.request
 
 from shm_app.core.config_station import (
@@ -21,146 +21,62 @@ from shm_app.core.config_station import (
     parse_station_list,
 )
 from shm_app.core.models import Trace
-from shm_app.core.time_utils import parse_sh_time
 from shm_app.io.mseed import (
     generate_sfd_file,
     parse_seed_header,
     read_mseed_bytes,
 )
-
-BGR_FDSN_DATASELECT_URL = "https://eida.bgr.de/fdsnws/dataselect/1/query"
-DEFAULT_TIMEOUT_S = 45.0
-DEFAULT_DOWNLOAD_DIR = os.path.join(os.path.expanduser("~"), "shm_bgr_downloads")
-
-HttpOpener = Callable[[str, float], Tuple[int, bytes]]
-
-
-@dataclass
-class StationDownloadResult:
-    """Download outcome for a single requested station."""
-
-    station: str
-    network: str
-    status: str  # "ok", "nodata", "error", "cancelled"
-    filepath: Optional[str] = None
-    url: str = ""
-    n_bytes: int = 0
-    n_traces: int = 0
-    message: str = ""
-    traces: List[Trace] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class StationFetchTarget:
-    """Single station target for multi-network / multi-endpoint FDSNWS fetches."""
-
-    station: str
-    network: str = "GR"
-    location: str = "*"
-    channels: Tuple[str, ...] = ("BHZ", "BHN", "BHE")
-    base_url: str = BGR_FDSN_DATASELECT_URL
-    distance_deg: float = 0.0
-    azimuth_deg: float = 0.0
-
-
-@dataclass
-class BGRFetchSummary:
-    """Aggregated outcome across all requested BGR stations."""
-
-    output_dir: str
-    sfd_path: Optional[str]
-    results: List[StationDownloadResult]
-    traces: List[Trace]
-    cancelled: bool = False
-
-
-def format_fdsn_time(epoch: float) -> str:
-    """Format a UTC POSIX epoch float into FDSN ISO-8601 timestamp."""
-    rounded = round(float(epoch) * 1000.0) / 1000.0
-    dt = datetime.datetime.fromtimestamp(rounded, tz=datetime.timezone.utc)
-    ms = dt.microsecond // 1000
-    base = dt.strftime("%Y-%m-%dT%H:%M:%S")
-    return f"{base}.{ms:03d}" if ms else base
-
-
-def parse_time_input(value: Union[float, int, str]) -> float:
-    """Convert numeric epoch or SH/ISO timestamp string to UTC epoch seconds."""
-    if isinstance(value, (int, float)):
-        return float(value)
-    return parse_sh_time(str(value).strip())
-
-
-def expand_channels(
-    chan_spec: Union[str, Sequence[str]],
-    components: Sequence[str] = ("Z", "N", "E"),
-) -> List[str]:
-    """Expand a channel band/pattern spec and component letters into FDSN channel patterns."""
-    raw_items = [chan_spec] if isinstance(chan_spec, str) else list(chan_spec)
-    comps = [c.strip().upper() for c in components if c.strip()]
-    out: List[str] = []
-    seen = set()
-
-    for item in raw_items:
-        for tok in re.split(r"[\s,;]+", str(item).strip()):
-            pat = tok.strip().upper()
-            if not pat:
-                continue
-            if len(pat) >= 3 or "*" in pat or "?" in pat:
-                cands = [pat]
-            elif len(pat) == 2 and comps:
-                cands = [f"{pat}{c}" for c in comps]
-            elif len(pat) == 2:
-                cands = [f"{pat}?"]
-            else:
-                cands = [f"{pat}*"]
-            for c in cands:
-                if c not in seen:
-                    seen.add(c)
-                    out.append(c)
-    return out
-
-
-def build_dataselect_url(
-    base_url: str,
-    network: str,
-    station: str,
-    channels: Union[str, Sequence[str]],
-    start_epoch: float,
-    end_epoch: float,
-    location: str = "*",
-    nodata: int = 404,
-) -> str:
-    """Construct a standard FDSNWS dataselect/1/query GET URL."""
-    if end_epoch <= start_epoch:
-        raise ValueError("End time must be after start time")
-    sta = station.strip().upper()
-    if not sta:
-        raise ValueError("Station code must not be empty")
-    chan_list = expand_channels(channels, components=()) if isinstance(channels, str) else list(channels)
-    chan_str = ",".join(c.strip().upper() for c in chan_list if c.strip())
-    if not chan_str:
-        raise ValueError("At least one channel must be specified")
-
-    net = (network or "GR").strip().upper()
-    loc = (location or "*").strip()
-    params = [
-        ("network", net),
-        ("station", sta),
-    ]
-    if loc and loc != "*":
-        params.append(("location", loc))
-    params.extend([
-        ("channel", chan_str),
-        ("starttime", format_fdsn_time(start_epoch)),
-        ("endtime", format_fdsn_time(end_epoch)),
-        ("nodata", str(int(nodata))),
-    ])
-    clean_base = (base_url or BGR_FDSN_DATASELECT_URL).strip().rstrip("?")
-    return f"{clean_base}?{urllib.parse.urlencode(params)}"
+from shm_app.plugins.fdsn_models import (
+    BGR_FDSN_DATASELECT_URL,
+    DEFAULT_CHANNEL_PRIORITIES,
+    DEFAULT_DOWNLOAD_DIR,
+    DEFAULT_TIMEOUT_S,
+    DEG_TO_KM,
+    EIDA_ROUTING_URL,
+    ETHZ_FDSN_DATASELECT_URL,
+    FDSN_PROVIDERS,
+    GERMAN_NETWORK_PRESETS,
+    GFZ_FDSN_DATASELECT_URL,
+    INGV_FDSN_DATASELECT_URL,
+    IRIS_FDSN_DATASELECT_URL,
+    KNOWN_FDSN_DATASELECT_URLS,
+    LMU_FDSN_DATASELECT_URL,
+    ORFEUS_FDSN_DATASELECT_URL,
+    PROVIDER_PRESETS,
+    RESIF_FDSN_DATASELECT_URL,
+    BGRFetchSummary,
+    DiscoveredStation,
+    FDSNProvider,
+    HttpOpener,
+    MassDiscoveryResult,
+    MassDownloadSpec,
+    NetworkPreset,
+    StationDownloadResult,
+    StationFetchTarget,
+    build_dataselect_url,
+    build_station_query_url,
+    dataselect_to_station_url,
+    expand_channels,
+    format_fdsn_time,
+    parse_time_input,
+    station_to_dataselect_url,
+)
+from shm_app.plugins.mass_download import (
+    discover_mass_download_stations,
+    discovered_to_fetch_targets,
+    filter_min_interstation_distance,
+    mass_download_waveforms,
+    order_stations_azimuthally,
+    parse_fdsn_channel_text,
+    parse_fdsn_station_text,
+    query_available_stations,
+    query_eida_routing_endpoints,
+    register_discovered_metadata,
+)
 
 
 def _default_http_open(url: str, timeout: float = DEFAULT_TIMEOUT_S) -> Tuple[int, bytes]:
-    """Perform HTTP GET request for Mini-SEED bytes, mapping 204/404 to empty payload."""
+    """Perform HTTP GET request for Mini-SEED / StationXML bytes, mapping 204/404 to empty payload."""
     req = urllib.request.Request(
         url,
         headers={
@@ -199,6 +115,65 @@ def _is_plausible_mseed(raw: bytes) -> bool:
         return False
 
 
+def fetch_station_stationxml(
+    station: str,
+    start_epoch: float,
+    duration: float,
+    output_dir: str,
+    network: str = "GR",
+    channels: Union[str, Sequence[str]] = ("BHZ", "BHN", "BHE"),
+    location: str = "*",
+    station_url: str = "",
+    base_url: str = BGR_FDSN_DATASELECT_URL,
+    timeout: float = 20.0,
+    config: Optional[SHMConfig] = None,
+    opener: Optional[HttpOpener] = None,
+    config_lock: Optional[threading.Lock] = None,
+) -> Optional[str]:
+    """Download FDSN StationXML (level=response) for one station, save under stations/, and load into SHMConfig."""
+    net = (network or "GR").strip().upper()
+    sta = station.strip().upper()
+    st_url = (station_url or dataselect_to_station_url(base_url)).strip()
+    url = build_station_query_url(
+        station_url=st_url,
+        network=net,
+        station=sta,
+        channels=channels,
+        start_epoch=start_epoch,
+        end_epoch=start_epoch + duration,
+        location=location,
+        level="response",
+        fmt="xml",
+    )
+    http_get = opener or _default_http_open
+    try:
+        status_code, raw = http_get(url, timeout)
+    except Exception:
+        return None
+    if status_code in (204, 404) or not raw:
+        return None
+    head = raw[:512].lstrip()
+    if not head.startswith(b"<") or b"FDSNStationXML" not in raw[:2048]:
+        return None
+
+    stations_dir = os.path.join(output_dir, "stations")
+    os.makedirs(stations_dir, exist_ok=True)
+    xml_path = os.path.join(stations_dir, f"{_safe_filename_part(net)}.{_safe_filename_part(sta)}.xml")
+    with open(xml_path, "wb") as f:
+        f.write(raw)
+
+    if config is not None:
+        try:
+            if config_lock is not None:
+                with config_lock:
+                    config.load_stationxml(xml_path)
+            else:
+                config.load_stationxml(xml_path)
+        except Exception:
+            pass
+    return xml_path
+
+
 def fetch_station_mseed(
     station: str,
     start_epoch: float,
@@ -211,8 +186,13 @@ def fetch_station_mseed(
     timeout: float = DEFAULT_TIMEOUT_S,
     config: Optional[SHMConfig] = None,
     opener: Optional[HttpOpener] = None,
+    *,
+    station_url: str = "",
+    provider: str = "",
+    download_stationxml: bool = False,
+    config_lock: Optional[threading.Lock] = None,
 ) -> StationDownloadResult:
-    """Download one station's Mini-SEED stream from BGR FDSNWS and decode its Traces."""
+    """Download one station's Mini-SEED stream (and optional StationXML) and decode its Traces."""
     cfg = config or get_config()
     net = (network or "GR").strip().upper()
     sta = station.strip().upper()
@@ -235,6 +215,7 @@ def fetch_station_mseed(
             status="error",
             url=url,
             message=str(exc),
+            provider=provider,
         )
 
     if status_code in (204, 404) or not raw:
@@ -244,6 +225,7 @@ def fetch_station_mseed(
             status="nodata",
             url=url,
             message="No data available on server",
+            provider=provider,
         )
 
     if not _is_plausible_mseed(raw):
@@ -255,6 +237,25 @@ def fetch_station_mseed(
             url=url,
             n_bytes=len(raw),
             message=f"Unexpected non-MiniSEED response: {snippet or 'invalid header'}",
+            provider=provider,
+        )
+
+    sxml_path: Optional[str] = None
+    if download_stationxml:
+        sxml_path = fetch_station_stationxml(
+            station=sta,
+            start_epoch=start_epoch,
+            duration=duration,
+            output_dir=output_dir,
+            network=net,
+            channels=channels,
+            location=location,
+            station_url=station_url,
+            base_url=base_url,
+            timeout=min(timeout, 25.0),
+            config=cfg,
+            opener=http_get,
+            config_lock=config_lock,
         )
 
     os.makedirs(output_dir, exist_ok=True)
@@ -265,13 +266,23 @@ def fetch_station_mseed(
     with open(out_path, "wb") as f:
         f.write(raw)
 
-    traces = read_mseed_bytes(
-        raw,
-        t_start=start_epoch,
-        duration=duration,
-        config=cfg,
-        source_path=out_path,
-    )
+    if config_lock is not None:
+        with config_lock:
+            traces = read_mseed_bytes(
+                raw,
+                t_start=start_epoch,
+                duration=duration,
+                config=cfg,
+                source_path=out_path,
+            )
+    else:
+        traces = read_mseed_bytes(
+            raw,
+            t_start=start_epoch,
+            duration=duration,
+            config=cfg,
+            source_path=out_path,
+        )
     if not traces:
         return StationDownloadResult(
             station=sta,
@@ -281,8 +292,11 @@ def fetch_station_mseed(
             url=url,
             n_bytes=len(raw),
             message="Saved Mini-SEED had 0 samples in requested window",
+            provider=provider,
+            stationxml_path=sxml_path,
         )
 
+    xml_note = " + StationXML" if sxml_path else ""
     return StationDownloadResult(
         station=sta,
         network=net,
@@ -291,8 +305,10 @@ def fetch_station_mseed(
         url=url,
         n_bytes=len(raw),
         n_traces=len(traces),
-        message=f"{len(traces)} trace(s), {len(raw) / 1024.0:.1f} KiB",
+        message=f"{len(traces)} trace(s), {len(raw) / 1024.0:.1f} KiB{xml_note}",
         traces=traces,
+        provider=provider,
+        stationxml_path=sxml_path,
     )
 
 
@@ -307,8 +323,11 @@ def fetch_fdsn_waveforms(
     opener: Optional[HttpOpener] = None,
     progress_cb: Optional[Callable[[int, int, StationDownloadResult], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    *,
+    download_stationxml: bool = False,
+    max_workers: int = 1,
 ) -> BGRFetchSummary:
-    """Download Mini-SEED waveforms across heterogeneous FDSNWS endpoints and networks."""
+    """Download Mini-SEED waveforms (and optional StationXML) across heterogeneous FDSNWS endpoints."""
     cfg = config or get_config()
     target_list = list(targets)
     if not target_list:
@@ -321,31 +340,93 @@ def fetch_fdsn_waveforms(
     os.makedirs(output_dir, exist_ok=True)
     results: List[StationDownloadResult] = []
     all_traces: List[Trace] = []
+    sxml_paths: List[str] = []
     cancelled = False
     total = len(target_list)
+    workers = max(1, min(int(max_workers), total, 6))
 
-    for idx, tgt in enumerate(target_list, start=1):
-        if cancel_check is not None and cancel_check():
-            cancelled = True
-            break
-        res = fetch_station_mseed(
-            station=tgt.station,
-            start_epoch=start_ep,
-            duration=dur_s,
-            output_dir=output_dir,
-            network=tgt.network,
-            channels=list(tgt.channels),
-            location=tgt.location,
-            base_url=tgt.base_url,
-            timeout=timeout,
-            config=cfg,
-            opener=opener,
-        )
-        results.append(res)
-        if res.traces:
-            all_traces.extend(res.traces)
-        if progress_cb is not None:
-            progress_cb(idx, total, res)
+    if workers <= 1:
+        for idx, tgt in enumerate(target_list, start=1):
+            if cancel_check is not None and cancel_check():
+                cancelled = True
+                break
+            res = fetch_station_mseed(
+                station=tgt.station,
+                start_epoch=start_ep,
+                duration=dur_s,
+                output_dir=output_dir,
+                network=tgt.network,
+                channels=list(tgt.channels),
+                location=tgt.location,
+                base_url=tgt.base_url,
+                timeout=timeout,
+                config=cfg,
+                opener=opener,
+                station_url=tgt.station_url,
+                provider=tgt.provider,
+                download_stationxml=download_stationxml,
+            )
+            results.append(res)
+            if res.traces:
+                all_traces.extend(res.traces)
+            if res.stationxml_path:
+                sxml_paths.append(res.stationxml_path)
+            if progress_cb is not None:
+                progress_cb(idx, total, res)
+    else:
+        cfg_lock = threading.Lock()
+        ordered_results: Dict[int, StationDownloadResult] = {}
+        completed_count = 0
+
+        def _fetch_one(order_idx: int, tgt: StationFetchTarget) -> Tuple[int, Optional[StationDownloadResult]]:
+            if cancel_check is not None and cancel_check():
+                return order_idx, None
+            res = fetch_station_mseed(
+                station=tgt.station,
+                start_epoch=start_ep,
+                duration=dur_s,
+                output_dir=output_dir,
+                network=tgt.network,
+                channels=list(tgt.channels),
+                location=tgt.location,
+                base_url=tgt.base_url,
+                timeout=timeout,
+                config=cfg,
+                opener=opener,
+                station_url=tgt.station_url,
+                provider=tgt.provider,
+                download_stationxml=download_stationxml,
+                config_lock=cfg_lock,
+            )
+            return order_idx, res
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = []
+            for order_idx, tgt in enumerate(target_list):
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+                    break
+                futures.append(pool.submit(_fetch_one, order_idx, tgt))
+
+            for fut in as_completed(futures):
+                order_idx, res = fut.result()
+                if res is None:
+                    cancelled = True
+                    continue
+                ordered_results[order_idx] = res
+                completed_count += 1
+                if progress_cb is not None:
+                    progress_cb(completed_count, total, res)
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+
+        for order_idx in sorted(ordered_results.keys()):
+            res = ordered_results[order_idx]
+            results.append(res)
+            if res.traces:
+                all_traces.extend(res.traces)
+            if res.stationxml_path:
+                sxml_paths.append(res.stationxml_path)
 
     sfd_path: Optional[str] = None
     if build_sfd and any(r.filepath for r in results):
@@ -360,6 +441,7 @@ def fetch_fdsn_waveforms(
         results=results,
         traces=all_traces,
         cancelled=cancelled,
+        stationxml_paths=sxml_paths,
     )
 
 
@@ -378,6 +460,9 @@ def fetch_bgr_waveforms(
     opener: Optional[HttpOpener] = None,
     progress_cb: Optional[Callable[[int, int, StationDownloadResult], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    *,
+    download_stationxml: bool = False,
+    max_workers: int = 1,
 ) -> BGRFetchSummary:
     """Download Mini-SEED waveforms from BGR EIDA for multiple stations and a time window."""
     sta_list = parse_station_list(stations)
@@ -394,6 +479,7 @@ def fetch_bgr_waveforms(
             location=location,
             channels=chan_tuple,
             base_url=base_url,
+            station_url=dataselect_to_station_url(base_url),
         )
         for sta in sta_list
     ]
@@ -408,4 +494,6 @@ def fetch_bgr_waveforms(
         opener=opener,
         progress_cb=progress_cb,
         cancel_check=cancel_check,
+        download_stationxml=download_stationxml,
+        max_workers=max_workers,
     )

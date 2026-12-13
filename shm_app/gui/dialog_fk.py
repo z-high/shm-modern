@@ -531,15 +531,22 @@ class FKAnalysisDialog(QDialog):
             ch_cc = beam_diag.get("channel_cc", [])
             poor_pairs = [(n, c) for n, c in zip(ch_names, ch_cc) if c < 0.70]
             if poor_pairs:
-                poor_str = ", ".join(f"{n} (CC={c:.2f})" for n, c in poor_pairs)
+                full_str = ", ".join(f"{n} (CC={c:.2f})" for n, c in poor_pairs)
+                if len(poor_pairs) > 4:
+                    short_str = ", ".join(f"{n} ({c:.2f})" for n, c in poor_pairs[:4])
+                    poor_display = f"{short_str} (+{len(poor_pairs) - 4} more — hover for list)"
+                else:
+                    poor_display = full_str
                 self.diag_label.setText(
-                    f"Beam Mean CC: {mean_cc:.3f}   |   Poor channels (CC < 0.70): {poor_str}"
+                    f"Beam Mean CC: {mean_cc:.3f}   |   Poor channels (CC < 0.70): {poor_display}"
                 )
+                self.diag_label.setToolTip(f"Poor channels (CC < 0.70):\n{full_str}")
                 self.diag_label.setStyleSheet("color: #f85149; font-weight: bold;")
             else:
                 self.diag_label.setText(
                     f"Beam Mean CC: {mean_cc:.3f}   |   Poor channels (CC < 0.70): None ({len(ch_names)} coherent)"
                 )
+                self.diag_label.setToolTip("")
                 self.diag_label.setStyleSheet("color: #3fb950;")
         else:
             self.diag_label.setText("Beam Coherence / Poor Channels (CC < 0.70): N/A")

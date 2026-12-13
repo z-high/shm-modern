@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -32,6 +33,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from shm_app.gui.collapsible import CollapsibleSection
 from shm_app.gui.help_texts import register_tutorial_help
 from shm_app.gui.ui_helpers import apply_c_locale, disable_button_autodefault, make_push_button, widen_combo
 from shm_app.plugins.live_events import FEED_SOURCES
@@ -211,7 +213,7 @@ class LiveEventDialog(QDialog):
         self.btn_load_event = make_push_button("Load into SHM", slot=self._on_load_selected)
         self.btn_fetch_now = make_push_button("Fetch / Retry Now", slot=self._on_fetch_selected)
         self.btn_show_map = make_push_button("Show on Map", slot=self._on_show_on_map)
-        self.btn_open_bgr = make_push_button("Open in BGR Downloader...", slot=self._on_open_in_bgr)
+        self.btn_open_bgr = make_push_button("Open in Waveform Downloader...", slot=self._on_open_in_bgr)
         self.btn_ignore_event = make_push_button("Ignore Event", slot=self._on_ignore_selected)
         act_row.addWidget(self.btn_load_event)
         act_row.addWidget(self.btn_fetch_now)
@@ -227,22 +229,24 @@ class LiveEventDialog(QDialog):
         register_tutorial_help(self.btn_load_event, "Load Selected Event", "dlg_live_actions", "", "Load prefetched Mini-SEED waveforms into SHM workspace")
         register_tutorial_help(self.btn_fetch_now, "Fetch / Retry Waveforms", "dlg_live_actions", "", "Trigger immediate Mini-SEED fetch for the selected event")
         register_tutorial_help(self.btn_show_map, "Show Selected Event on Map", "dlg_live_actions", "", "Open World Map centered/focused on the selected live event")
-        register_tutorial_help(self.btn_open_bgr, "Open in BGR Downloader", "dlg_live_actions", "", "Transfer event UTC window and target stations to BGR Downloader")
+        register_tutorial_help(self.btn_open_bgr, "Open in Waveform Downloader", "dlg_live_actions", "", "Transfer event UTC window and target stations to Waveform Downloader")
         register_tutorial_help(self.btn_ignore_event, "Ignore Event", "dlg_live_actions", "", "Suppress notifications for the selected event")
         return tab_events
 
     def _build_rules_tab(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         tab_cfg = QWidget()
         cfg_root = QVBoxLayout(tab_cfg)
         cfg_root.setContentsMargins(8, 8, 8, 8)
         cfg_root.setSpacing(8)
 
-        cfg_grid = QGridLayout()
-        cfg_grid.setSpacing(10)
-
-        # Box A: Observatory & Tiered Distance/Magnitude Filter
-        grp_filt = QGroupBox("Observatory && Relevance Filter")
-        f_form = QFormLayout(grp_filt)
+        # Section A: Observatory & Tiered Distance/Magnitude Filter
+        self.sec_filter = CollapsibleSection("Observatory && Relevance Filter", expanded=True)
+        f_form = QFormLayout()
+        f_form.setContentsMargins(0, 0, 0, 0)
+        f_form.setSpacing(5)
 
         ref_h = QHBoxLayout()
         self.edit_ref_station = QLineEdit()
@@ -325,11 +329,14 @@ class LiveEventDialog(QDialog):
             (self.chk_quarry, "Include Quarry Blasts"),
         ]:
             register_tutorial_help(_w, _t, "dlg_live_rules", "", _t)
-        cfg_grid.addWidget(grp_filt, 0, 0)
+        self.sec_filter.add_layout(f_form)
+        cfg_root.addWidget(self.sec_filter)
 
-        # Box B: Station Selection Strategy
-        grp_sta = QGroupBox("Automatic Station Selection")
-        s_form = QFormLayout(grp_sta)
+        # Section B: Station Selection Strategy
+        self.sec_stations = CollapsibleSection("Automatic Station Selection", expanded=True)
+        s_form = QFormLayout()
+        s_form.setContentsMargins(0, 0, 0, 0)
+        s_form.setSpacing(5)
 
         self.combo_strategy = QComboBox()
         self.combo_strategy.addItem("Observatory Focus (BGR / GRF / GRSN / GERESS)", "observatory")
@@ -386,11 +393,18 @@ class LiveEventDialog(QDialog):
         ch_h.addStretch(1)
         s_form.addRow("Channels:", ch_h)
 
-        cfg_grid.addWidget(grp_sta, 0, 1)
+        self.sec_stations.add_layout(s_form)
+        cfg_root.addWidget(self.sec_stations)
 
-        # Box C: Time Window, Grace Wait & Workspace Auto-Loading
-        grp_win = QGroupBox("Wave Window, Archive Delay && Auto-Load Policy")
-        w_form = QFormLayout(grp_win)
+        # Section C: Time Window, Grace Wait & Workspace Auto-Loading (collapsed by default)
+        self.sec_window = CollapsibleSection(
+            "Wave Window, Archive Delay && Auto-Load Policy",
+            expanded=False,
+            summary="Pre-P / Post-S buffers & cache directory",
+        )
+        w_form = QFormLayout()
+        w_form.setContentsMargins(0, 0, 0, 0)
+        w_form.setSpacing(5)
 
         win_h = QHBoxLayout()
         self.spin_pre_p = QSpinBox()
@@ -444,8 +458,8 @@ class LiveEventDialog(QDialog):
         dir_h.addWidget(self.btn_browse_cache)
         w_form.addRow("Live Cache Dir:", dir_h)
 
-        cfg_grid.addWidget(grp_win, 1, 0, 1, 2)
-        cfg_root.addLayout(cfg_grid)
+        self.sec_window.add_layout(w_form)
+        cfg_root.addWidget(self.sec_window)
 
         apply_h = QHBoxLayout()
         apply_h.addStretch(1)
@@ -456,7 +470,8 @@ class LiveEventDialog(QDialog):
         apply_h.addWidget(self.btn_apply_cfg)
         cfg_root.addLayout(apply_h)
         cfg_root.addStretch(1)
-        return tab_cfg
+        scroll.setWidget(tab_cfg)
+        return scroll
 
     def _build_log_tab(self) -> QWidget:
         tab_log = QWidget()

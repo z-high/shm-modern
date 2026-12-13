@@ -9,10 +9,17 @@ import numpy as np
 from shm_app.core.models import Trace
 from shm_app.processing.filters import restitute_ground_displacement_nm
 
-# Richter/Schneider ML distance attenuation table siv_ml_sigma[0..20] for 0..10 deg in 0.5 deg steps (seismics.c)
+DEG_TO_KM = 111.1949266
+WA_STATIC_GAIN_IASPEI = 2080.0
+
+# Richter/Schneider ML distance attenuation table siv_ml_sigma[0..74] from seismics.c
+# 0..100 km in 5 km steps (idx 0..20), 100..600 km in 10 km steps (idx 20..70), 600..1000 km in 100 km steps (idx 70..74)
 ML_SIGMA_TABLE = [
-    1.40, 1.40, 1.50, 2.20, 2.60, 2.75, 2.90, 3.00, 3.10, 3.20,
-    3.30, 3.35, 3.40, 3.55, 3.55, 3.70, 3.70, 3.85, 3.85, 4.00, 4.00,
+    1.4, 1.4, 1.5, 1.6, 1.7, 1.9, 2.1, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.8, 2.8,
+    2.8, 2.9, 2.9, 3.0, 3.0, 3.0, 3.1, 3.1, 3.2, 3.2, 3.3, 3.3, 3.4, 3.4, 3.5,
+    3.5, 3.6, 3.65, 3.7, 3.7, 3.8, 3.8, 3.9, 3.9, 4.0, 4.0, 4.1, 4.1, 4.2, 4.2,
+    4.3, 4.3, 4.3, 4.4, 4.4, 4.5, 4.5, 4.5, 4.6, 4.6, 4.6, 4.6, 4.7, 4.7, 4.7,
+    4.7, 4.8, 4.8, 4.8, 4.8, 4.8, 4.9, 4.9, 4.9, 4.9, 4.9, 5.2, 5.4, 5.5, 5.7,
 ]
 
 # Gutenberg-Richter mb Q(Delta, h) calibration table mb_sigma from seismics.c
@@ -85,35 +92,63 @@ def measure_amplitude_and_period(
 
     half_per = abs(idx_max - idx_min) * dt
     period = 2.0 * half_per if half_per >= dt else max(0.2, (i1 - i0) * dt * 0.5)
-    ampl_nm = restitute_ground_displacement_nm(raw_ampl, period, tr.filter_name)
+    if tr.extra_headers.get("ampl_unit") == "WA_MM":
+        wa_gain = float(tr.extra_headers.get("wa_static_gain", WA_STATIC_GAIN_IASPEI))
+        ampl_wa_mm = raw_ampl
+        ampl_nm = raw_ampl * (1e6 / max(1.0, wa_gain))
+    else:
+        ampl_nm = restitute_ground_displacement_nm(raw_ampl, period, tr.filter_name)
+        ampl_wa_mm = ampl_nm * (WA_STATIC_GAIN_IASPEI / 1e6)
 
     return {
         "ampl_raw": raw_ampl,
         "ampl_nm": ampl_nm,
+        "ampl_wa_mm": ampl_wa_mm,
         "ampl_veloc": raw_ampl,
         "period": period,
         "ampl_time": (i0 + idx_ext) * dt,
     }
 
 
-def compute_magnitude_ml(ampl_nm: float, dist_deg: float, use_iaspei: bool = False) -> float:
+def ml_distance_sigma(dist_km: float) -> float:
+    """Interpolate Richter (1958) / Schneider (1975) ML distance correction matching si_magn_ml in seismics.c."""
+    d = max(0.0, min(1000.0, float(dist_km)))
+    if d >= 1000.0:
+        return float(ML_SIGMA_TABLE[74])
+    if d > 600.0:
+        delta = 100.0
+        ioffset = 64
+    elif d > 100.0:
+        delta = 10.0
+        ioffset = 10
+    else:
+        delta = 5.0
+        ioffset = 0
+    itmp = int(math.floor(d / delta))
+    idist = min(73, itmp + ioffset)
+    frac = (d - float(itmp) * delta) / delta
+    return float(ML_SIGMA_TABLE[idist] + frac * (ML_SIGMA_TABLE[idist + 1] - ML_SIGMA_TABLE[idist]))
+
+
+def compute_magnitude_ml(
+    ampl_nm: float,
+    dist_deg: float,
+    use_iaspei: bool = False,
+    wa_gain: float = WA_STATIC_GAIN_IASPEI,
+) -> float:
     """Compute local magnitude ML from displacement amplitude (nm) and epicentral distance (deg)
-    matching si_CompMagnitudes in seismics.c.
+    matching si_magn_ml / si_magn_ml_analytic in seismics.c.
     """
     if ampl_nm <= 0.0 or dist_deg <= 0.0:
         return 0.0
+    r_km = max(0.1, float(dist_deg) * DEG_TO_KM)
     if use_iaspei:
         # IASPEI 2011 standard Wood-Anderson formula (dist in km, A in nm)
-        r_km = dist_deg * DEG_TO_KM
         return math.log10(ampl_nm) + 1.11 * math.log10(r_km) + 0.00189 * r_km - 2.09
 
-    # Classical SHM Richter/Schneider table interpolation (A in micrometers = ampl_nm / 1000)
-    idx_f = max(0.0, min(20.0, dist_deg * 2.0))
-    i0 = int(math.floor(idx_f))
-    i1 = min(20, i0 + 1)
-    frac = idx_f - i0
-    sigma = ML_SIGMA_TABLE[i0] + frac * (ML_SIGMA_TABLE[i1] - ML_SIGMA_TABLE[i0])
-    return math.log10(ampl_nm / 1000.0) + sigma
+    # Classical SHM Richter/Schneider table interpolation (A_wa in mm = ampl_nm * wa_gain / 1e6)
+    ampl_wa_mm = max(1e-12, float(ampl_nm) * (float(wa_gain) / 1e6))
+    return math.log10(ampl_wa_mm) + ml_distance_sigma(r_km)
 
 
 def compute_magnitude_mb(ampl_nm: float, period_sec: float, dist_deg: float, depth_km: float = 33.0) -> float:
@@ -168,10 +203,13 @@ def compute_trace_window_magnitudes(
     t_hi: float,
     dist_deg: float,
     depth_km: float = 33.0,
+    *,
+    mode: str = "PEAK_TO_PEAK",
+    use_iaspei: bool = False,
 ) -> Dict[str, float]:
     """Measure amplitude/period in [t_lo, t_hi] and compute ML, mb, MS, and mB magnitudes."""
-    ap = measure_amplitude_and_period(tr, t_lo, t_hi)
-    ml = compute_magnitude_ml(ap["ampl_nm"], min(10.0, dist_deg))
+    ap = measure_amplitude_and_period(tr, t_lo, t_hi, mode=mode)
+    ml = compute_magnitude_ml(ap["ampl_nm"], min(10.0, dist_deg), use_iaspei=use_iaspei)
     mb = compute_magnitude_mb(ap["ampl_nm"], ap["period"], dist_deg, depth_km)
     ms = compute_magnitude_ms(ap["ampl_nm"], max(15.0, ap["period"]), dist_deg)
     mbb = compute_magnitude_mbb(ap["ampl_veloc"], dist_deg, depth_km)

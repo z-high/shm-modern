@@ -334,12 +334,12 @@ class TestFitDiagnosticWindowUI(unittest.TestCase):
         """Verify all 6 domain tabs exist and dock widget is properly configured."""
         self.assertEqual(self.win.tabs.count(), 6)
         tab_titles = [self.win.tabs.tabText(i) for i in range(6)]
-        self.assertIn("Global Overview", tab_titles[0])
-        self.assertIn("Travel Time & Geiger Residuals", tab_titles[1])
-        self.assertIn("Array Beamforming & FK Analysis", tab_titles[2])
-        self.assertIn("Spectral Source Parameters", tab_titles[3])
-        self.assertIn("3C Particle Motion & Polarization", tab_titles[4])
-        self.assertIn("Restitution & Deconvolution", tab_titles[5])
+        self.assertIn("Overview", tab_titles[0])
+        self.assertIn("Travel Time", tab_titles[1])
+        self.assertIn("Array", tab_titles[2])
+        self.assertIn("Spectrum", tab_titles[3])
+        self.assertIn("Polarization", tab_titles[4])
+        self.assertIn("Restitution", tab_titles[5])
 
     def test_set_fit_result_populates_ui(self) -> None:
         """Verify set_fit_result updates KPI cards, parameter table, and residual table."""

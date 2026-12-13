@@ -227,6 +227,7 @@ def hilbert_trace(tr: Trace) -> Trace:
     """Return a copy of tr containing its Hilbert transform."""
     out = tr.copy()
     out.data = hilbert_transform(tr.data)
+    out.extra_headers.setdefault("_orig_comp", tr.comp)
     out.comp = "H"
     return out
 
@@ -236,6 +237,7 @@ def envelope_trace(tr: Trace) -> Trace:
     out = tr.copy()
     hx = hilbert_transform(tr.data)
     out.data = np.hypot(tr.data, hx)
+    out.extra_headers.setdefault("_orig_comp", tr.comp)
     out.comp = "E"
     return out
 

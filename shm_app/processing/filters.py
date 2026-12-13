@@ -1305,6 +1305,8 @@ def filter_trace(
         config=config,
     )
     out_tr = tr.copy()
+    out_tr.extra_headers.pop("ampl_unit", None)
+    out_tr.extra_headers.pop("wa_static_gain", None)
     if not stages:
         out_tr.filter_name = "NONE"
         return out_tr
@@ -1321,6 +1323,26 @@ def filter_trace(
             tr.data, tr.delta, stages, taper_frac=taper_frac, zero_phase=zero_phase
         )
     out_tr.filter_name = filter_expr.strip()
+    if "WOODAND" in filter_expr.upper():
+        dt_eff = max(1e-6, float(tr.delta))
+        f_ref = min(3.0, 0.2 / dt_eff)
+        w_ref = np.array([2.0 * math.pi * f_ref], dtype=np.float64)
+        h_ref = np.ones(1, dtype=np.complex128)
+        for stg in stages:
+            h_ref = h_ref * evaluate_stage_freq(stg, w_ref)
+        g_hf = float(np.abs(h_ref[0]) * w_ref[0])
+        if 0.0005 < g_hf < 0.01:
+            if any(stg.store_id == 3 and abs(stg.norm - 0.0028) < 1e-4 for stg in stages):
+                wa_gain = 2800.0
+            elif any(
+                abs(stg.norm - 0.00208) < 1e-4 or "IASPEI" in (stg.comment or "").upper()
+                for stg in stages
+            ) or g_hf < 0.0022:
+                wa_gain = 2080.0
+            else:
+                wa_gain = 2800.0 if g_hf >= 0.00225 else 2080.0
+            out_tr.extra_headers["ampl_unit"] = "WA_MM"
+            out_tr.extra_headers["wa_static_gain"] = wa_gain
     if autocut:
         autocut_trace(out_tr, stages=stages, zero_phase=zero_phase, in_place=True)
     return out_tr

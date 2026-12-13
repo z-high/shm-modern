@@ -30,8 +30,10 @@ from shm_app.seismology.array_loc import (
     align_traces_on_phase,
     compute_beam,
     compute_fk_analysis,
+    compute_magnitude_ml,
     compute_trace_window_magnitudes,
     compute_vespagram,
+    build_plane_wave_fit_diagnostic,
     correlate_traces,
     corrpick_array,
     fit_depth_phase,
@@ -91,16 +93,7 @@ class _AnalysisCommandsMixin:
         pk.mag_ms = res["ms"]
         pk.mag_mbb = res["mbb"]
 
-    def measure_amplitude_magnitudes(
-        self,
-        trace_idx: int,
-        rel_lo: float,
-        rel_hi: float,
-        prefer_phase: str = "P",
-    ) -> Optional[Dict[str, Any]]:
-        if not (0 <= trace_idx < len(self.traces)):
-            return None
-        tr = self.traces[trace_idx]
+    def _resolve_trace_distance_deg(self, tr: Trace) -> float:
         p = self.current_params
         has_hypo = (p.lat != 0.0 or p.lon != 0.0)
         dist = p.distance if p.distance > 0 else 50.0
@@ -109,17 +102,240 @@ class _AnalysisCommandsMixin:
             if st is not None and (st.lat != 0.0 or st.lon != 0.0):
                 dist, _, _ = sphere_diff(st.lat, st.lon, p.lat, p.lon)
                 tr.distance = dist
-        elif tr.distance > 0.0:
-            dist = tr.distance
-        res = compute_trace_window_magnitudes(tr, rel_lo, rel_hi, dist, p.depth)
-        pk = tr.get_pick(prefer_phase) or (tr.picks[0] if tr.picks else None)
-        if pk is not None:
+                return dist
+            if tr.lat != 0.0 or tr.lon != 0.0:
+                dist, _, _ = sphere_diff(tr.lat, tr.lon, p.lat, p.lon)
+                tr.distance = dist
+                return dist
+        if tr.distance > 0.0:
+            return float(tr.distance)
+        return float(dist)
+
+    def collect_ml_measurements(self, *, use_iaspei: Optional[bool] = None) -> List[Dict[str, Any]]:
+        """Collect all per-trace ML measurements across visible traces."""
+        from shm_app.seismology.magnitudes import DEG_TO_KM, WA_STATIC_GAIN_IASPEI
+
+        eff_iaspei = (getattr(self, "ml_formula", "richter") == "iaspei") if use_iaspei is None else bool(use_iaspei)
+        rows: List[Dict[str, Any]] = []
+        for idx, tr in enumerate(self.traces):
+            if tr.hidden:
+                continue
+            pk = tr.get_pick("ML")
+            if pk is None:
+                pk = next(
+                    (p for p in tr.picks if p.ampl > 0.0 and p.mag_ml != 0.0),
+                    None,
+                )
+            if pk is None or pk.ampl <= 0.0:
+                continue
+            dist_deg = self._resolve_trace_distance_deg(tr)
+            if use_iaspei is not None:
+                pk.mag_ml = compute_magnitude_ml(pk.ampl, min(10.0, dist_deg), use_iaspei=eff_iaspei)
+            rows.append(
+                {
+                    "trace_idx": idx,
+                    "station": tr.station,
+                    "comp": tr.comp or "?",
+                    "channel": tr.channel3,
+                    "dist_deg": float(dist_deg),
+                    "dist_km": float(dist_deg) * DEG_TO_KM,
+                    "ampl_nm": float(pk.ampl),
+                    "ampl_wa_mm": float(pk.ampl) * (WA_STATIC_GAIN_IASPEI / 1e6),
+                    "period": float(pk.period),
+                    "ml": float(pk.mag_ml),
+                    "onset": pk.onset,
+                    "pick": pk,
+                }
+            )
+        return rows
+
+    def recompute_mean_magnitudes(self, *, use_iaspei: Optional[bool] = None) -> Dict[str, Any]:
+        """Recompute mean ML ± std across all measured stations and update active AnalysisParamSet."""
+        p = self.current_params
+        rows = self.collect_ml_measurements(use_iaspei=use_iaspei)
+        if not rows:
+            p.mag_ml = 0.0
+            p.d_ml = 0.0
+            return {"mean_ml": 0.0, "d_ml": 0.0, "n_stations": 0, "measurements": []}
+
+        by_sta: Dict[str, List[float]] = {}
+        for r in rows:
+            by_sta.setdefault(r["station"].strip().upper(), []).append(float(r["ml"]))
+        sta_means = [float(np.mean(vals)) for vals in by_sta.values()]
+        mean_ml = float(np.mean(sta_means))
+        d_ml = float(np.std(sta_means, ddof=1)) if len(sta_means) >= 2 else 0.0
+        p.mag_ml = mean_ml
+        p.d_ml = d_ml
+        p.mags_count = max(p.mags_count, len(sta_means))
+        for r in rows:
+            r["residual"] = float(r["ml"]) - mean_ml
+        return {
+            "mean_ml": mean_ml,
+            "d_ml": d_ml,
+            "n_stations": len(sta_means),
+            "measurements": rows,
+        }
+
+    def delete_ml_measurement(self, trace_idx: int) -> bool:
+        """Remove manual ML measurement from a trace and update workspace mean ML."""
+        if not (0 <= trace_idx < len(self.traces)):
+            return False
+        tr = self.traces[trace_idx]
+        changed = False
+        before = len(tr.picks)
+        tr.picks = [pk for pk in tr.picks if pk.name != "ML"]
+        if len(tr.picks) != before:
+            changed = True
+        for pk in tr.picks:
+            if pk.mag_ml != 0.0 or pk.ap_source == "m":
+                pk.mag_ml = 0.0
+                changed = True
+        if tr.extra_headers.pop("ml_window", None) is not None:
+            changed = True
+        if changed:
+            self.recompute_mean_magnitudes()
+        return changed
+
+    def clear_ml_measurements(self) -> int:
+        """Clear all ML measurements across workspace traces."""
+        cnt = 0
+        for idx in range(len(self.traces)):
+            if self.delete_ml_measurement(idx):
+                cnt += 1
+        return cnt
+
+    def measure_amplitude_magnitudes(
+        self,
+        trace_idx: int,
+        rel_lo: float,
+        rel_hi: float,
+        prefer_phase: str = "P",
+        *,
+        ml_only: bool = False,
+        mode: str = "PEAK_TO_PEAK",
+        use_iaspei: Optional[bool] = None,
+        average_horizontal_pair: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        from shm_app.seismology.magnitudes import DEG_TO_KM, WA_STATIC_GAIN_IASPEI
+
+        if not (0 <= trace_idx < len(self.traces)):
+            return None
+        tr = self.traces[trace_idx]
+        p = self.current_params
+        dist = self._resolve_trace_distance_deg(tr)
+        eff_iaspei = (getattr(self, "ml_formula", "richter") == "iaspei") if use_iaspei is None else bool(use_iaspei)
+
+        res = compute_trace_window_magnitudes(
+            tr,
+            rel_lo,
+            rel_hi,
+            dist,
+            p.depth,
+            mode=mode,
+            use_iaspei=eff_iaspei,
+        )
+
+        if ml_only and average_horizontal_pair and (tr.comp or "").upper() in ("N", "E", "1", "2"):
+            pair_map = {"N": "E", "E": "N", "1": "2", "2": "1"}
+            partner_comp = pair_map.get((tr.comp or "").upper(), "")
+            abs_lo = tr.start_epoch + min(rel_lo, rel_hi)
+            abs_hi = tr.start_epoch + max(rel_lo, rel_hi)
+            partner = next(
+                (
+                    t
+                    for t in self.visible_traces()
+                    if t is not tr
+                    and t.station.strip().upper() == tr.station.strip().upper()
+                    and (t.comp or "").upper() == partner_comp
+                    and t.length > 1
+                ),
+                None,
+            )
+            if partner is not None:
+                p_lo = max(0.0, abs_lo - partner.start_epoch)
+                p_hi = min(partner.duration, abs_hi - partner.start_epoch)
+                if p_hi - p_lo > max(1e-6, partner.delta):
+                    res2 = compute_trace_window_magnitudes(
+                        partner,
+                        p_lo,
+                        p_hi,
+                        dist,
+                        p.depth,
+                        mode=mode,
+                        use_iaspei=eff_iaspei,
+                    )
+                    res["ampl_nm"] = 0.5 * (float(res["ampl_nm"]) + float(res2["ampl_nm"]))
+                    res["ampl_wa_mm"] = 0.5 * (float(res["ampl_wa_mm"]) + float(res2["ampl_wa_mm"]))
+                    res["ml"] = compute_magnitude_ml(res["ampl_nm"], min(10.0, dist), use_iaspei=eff_iaspei)
+
+        onset_str = format_sh_time(tr.start_epoch + float(res["ampl_time"]))
+        if ml_only:
+            pk = tr.get_pick("ML")
+            if pk is None:
+                pk = PhasePick(
+                    name="ML",
+                    onset=onset_str,
+                    spec="e",
+                    source="m",
+                    ap_source="m",
+                    filter_name=tr.filter_name,
+                    station=tr.station,
+                    comp=tr.comp,
+                    chan1=tr.chan1,
+                    chan2=tr.chan2,
+                )
+                tr.add_or_replace_pick(pk)
+            else:
+                pk.onset = onset_str
+            pk.ampl = float(res["ampl_nm"])
+            pk.ampl_time = float(res["ampl_time"])
+            pk.period = float(res["period"])
+            pk.ap_source = "m"
+            pk.mag_ml = float(res["ml"])
+            pk.filter_name = tr.filter_name
+        else:
+            pk = tr.get_pick(prefer_phase) or (tr.picks[0] if tr.picks else None)
+            if pk is None:
+                pk_name = "ML" if (tr.comp or "").upper() in ("N", "E", "1", "2") else "AMP"
+                pk = PhasePick(
+                    name=pk_name,
+                    onset=onset_str,
+                    spec="e",
+                    source="m",
+                    ap_source="m",
+                    filter_name=tr.filter_name,
+                    station=tr.station,
+                    comp=tr.comp,
+                    chan1=tr.chan1,
+                    chan2=tr.chan2,
+                )
+                tr.add_or_replace_pick(pk)
             self._apply_magnitudes_to_pick(pk, res)
-        p.mag_ml = res["ml"]
-        p.mag_mb = res["mb"]
-        p.mag_ms = res["ms"]
-        p.mag_mbb = res["mbb"]
-        return {**res, "station": tr.station}
+            pk.ap_source = "m"
+            pk.ampl_time = float(res["ampl_time"])
+
+        tr.extra_headers["ml_window"] = (
+            tr.start_epoch + min(rel_lo, rel_hi),
+            tr.start_epoch + max(rel_lo, rel_hi),
+        )
+
+        agg = self.recompute_mean_magnitudes(use_iaspei=eff_iaspei)
+        if not ml_only:
+            p.mag_mb = res["mb"]
+            p.mag_ms = res["ms"]
+            p.mag_mbb = res["mbb"]
+
+        return {
+            **res,
+            "ampl_wa_mm": float(res.get("ampl_wa_mm", res["ampl_nm"] * (WA_STATIC_GAIN_IASPEI / 1e6))),
+            "station": tr.station,
+            "comp": tr.comp,
+            "dist_deg": dist,
+            "dist_km": dist * DEG_TO_KM,
+            "mean_ml": agg["mean_ml"],
+            "d_ml": agg["d_ml"],
+            "n_stations": agg["n_stations"],
+        }
 
 
     def _cmd_beam(self, args: List[str], quals: Dict[str, str]) -> str:
@@ -396,6 +612,15 @@ class _AnalysisCommandsMixin:
         param.d_azimuth = res["d_azimuth"]
         param.d_slowness = res["d_slowness"]
         self.param_sets[self.active_set_index] = param
+        self.last_plane_wave_diagnostic = build_plane_wave_fit_diagnostic(
+            res=res,
+            stations=[t.station for t in picked_traces],
+            arrival_times=arr_times,
+            x_km=[c[0] for c in coords],
+            y_km=[c[1] for c in coords],
+            phase=ph,
+            channels=[t.channel3 for t in picked_traces],
+        )
         cal_note = " [calibrated]" if res.get("calib_applied") else ""
         msg = (
             f"Plane Wave Fit{cal_note} ({len(picked_traces)} stations): BAZ = {res['azimuth']:.1f} +/- {res['d_azimuth']:.1f} deg, "

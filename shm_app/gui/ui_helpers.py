@@ -11,6 +11,8 @@ from numpy.linalg import LinAlgError
 from PyQt6.QtCore import QLocale
 from PyQt6.QtWidgets import QAbstractSpinBox, QComboBox, QPushButton, QWidget
 
+from shm_app.gui.collapsible import CollapsibleSection
+
 _ICONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons").replace("\\", "/")
 
 _DARK_QSS_TEMPLATE = """
@@ -227,7 +229,32 @@ QCalendarWidget QAbstractItemView:disabled {
 QToolBar {
     background-color: #161b22;
     border-bottom: 1px solid #30363d;
+    padding: 2px 4px;
     spacing: 4px;
+}
+QToolBar::separator {
+    background-color: #30363d;
+    width: 1px;
+    margin: 4px 4px;
+}
+QToolBar QToolButton {
+    background-color: transparent;
+    color: #e6edf3;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 3px 8px;
+}
+QToolBar QToolButton:hover {
+    background-color: #21262d;
+    border-color: #30363d;
+}
+QToolBar QToolButton:pressed {
+    background-color: #30363d;
+}
+QStatusBar {
+    background-color: #161b22;
+    border-top: 1px solid #30363d;
+    color: #e6edf3;
 }
 QToolButton#live_toggle_btn:checked {
     background-color: #1b4d2e;
@@ -255,6 +282,9 @@ QTabBar::tab {
     background-color: #161b22;
     color: #8b949e;
     border: 1px solid #30363d;
+    border-bottom: none;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
     padding: 5px 12px;
     margin-right: 2px;
 }
@@ -332,6 +362,35 @@ QSlider::handle:horizontal {
 }
 QSlider::handle:horizontal:hover {
     background: #79c0ff;
+}
+QMainWindow::separator {
+    background-color: #21262d;
+    width: 5px;
+    height: 5px;
+}
+QMainWindow::separator:hover {
+    background-color: #388bfd;
+}
+QDockWidget {
+    border: 1px solid #30363d;
+}
+QPushButton#magnifier_toggle_btn {
+    background-color: #161b22;
+    color: #8b949e;
+    border: 1px solid #30363d;
+    border-radius: 4px;
+    padding: 2px 10px;
+    font-size: 11px;
+}
+QPushButton#magnifier_toggle_btn:hover {
+    border-color: #58a6ff;
+    color: #e6edf3;
+}
+QPushButton#magnifier_toggle_btn:checked {
+    background-color: #1c2d42;
+    color: #79c0ff;
+    border: 1px solid #388bfd;
+    font-weight: bold;
 }
 """
 

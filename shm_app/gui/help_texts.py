@@ -231,6 +231,16 @@ HELP_TEXTS: Dict[str, Tuple[str, str, str]] = {
         "Picks and distance.",
         "MAG <phase>",
     ),
+    "measure_ml": (
+        "Opens the dedicated Local Magnitude (ml) window and activates interactive 2-click amplitude window selection on horizontal Wood-Anderson traces.",
+        "Loaded horizontal traces (ideally filtered with WOODAND) and epicenter/distance.",
+        "Ctrl+Shift+M  (or press M on canvas)",
+    ),
+    "dlg_ml_controls": (
+        "Interactive 2-click ml window picking, Richter/Schneider vs IASPEI 2011 formula selection, and Zero-to-Peak vs Peak-to-Peak amplitude mode.",
+        "Loaded horizontal traces.",
+        "",
+    ),
     "event_summary": (
         "Shows the event bulletin: location, region, magnitudes and all picks.",
         "",
@@ -242,9 +252,14 @@ HELP_TEXTS: Dict[str, Tuple[str, str, str]] = {
     "synthetics": ("Creates synthetic test waveforms (Kuepper, Gauss, sharp pulse).", "", "CREATE <kind> ..."),
     "sfd": ("Builds an SFD index file for a directory of Mini-SEED files.", "A Mini-SEED directory.", "SFD <dir>"),
     "bgr_fetch": (
-        "Downloads Mini-SEED waveforms directly from BGR EIDA (FDSN-WS) for selected stations and UTC time window, saves them locally and loads them into SHM.",
-        "Network access to eida.bgr.de, station selection and UTC time window.",
-        "FETCH /BGR GR GRA1 BHZ <start> <dur>",
+        "Opens the FDSN Waveform Downloader to fetch Mini-SEED & StationXML by network/stations (BGR, GEOFON, LMU, ...) or by geographic radius (Mass Download).",
+        "Network access to FDSN/EIDA servers, station/radius selection and UTC time window.",
+        "FETCH /BGR GR GRA1 BHZ <start> <dur>  |  FETCH /MASS <lat> <lon> <rad_km> <ch> <start> <dur>",
+    ),
+    "mass_download": (
+        "Opens the Waveform Downloader directly on the Mass Download tab to search and download all available seismometers within a geographic radius across EIDA & global FDSN data centers.",
+        "Center coordinates (lat/lon), search radius (km or deg), UTC time window and network access.",
+        "FETCH /MASS <lat> <lon> <rad_km> <ch> <start> <dur>",
     ),
     "live_events": (
         "Opens the Live Event Monitor (real-time EMSC WebSocket, GFZ GEOFON, and USGS feeds) with distance/magnitude filtering, station planning, and Mini-SEED prefetching.",
@@ -601,6 +616,11 @@ HELP_TEXTS: Dict[str, Tuple[str, str, str]] = {
         "",
         "",
     ),
+    "dlg_bgr_mass": (
+        "Circular-domain Mass Download parameters: search center (lat/lon), min/max radius, inter-station spacing, multi-provider EIDA/FDSN selection, and automatic StationXML calibration.",
+        "Internet access to FDSN/EIDA data centers.",
+        "FETCH /MASS <lat> <lon> <rad_km> <ch> <start> <dur>",
+    ),
     "dlg_live_rules": (
         "Configures automated EMSC/GFZ/USGS polling, minimum teleseismic/regional/local magnitude rules (or editable Flat Min Mag), and workspace auto-load behavior.",
         "",
@@ -672,6 +692,56 @@ HELP_TEXTS: Dict[str, Tuple[str, str, str]] = {
         "Saves the active diagnostic tab's primary plot (or beachball when displaying a focal mechanism) as a PNG image.",
         "",
         "",
+    ),
+    "dock_magnifier": (
+        "Shows or hides the Magnifier tile and enables or disables the yellow Magnifier selection box on the main trace display.",
+        "",
+        "",
+    ),
+    "dock_console": (
+        "Shows or hides the dockable SH Command Console tile.",
+        "",
+        "",
+    ),
+    "dock_lock_layout": (
+        "Locks or unlocks all dockable workspace tiles so they cannot be accidentally moved, floated, or closed.",
+        "",
+        "",
+    ),
+    "dock_reset_layout": (
+        "Restores all dockable panels to the default QGIS-style tiled layout and re-enables the Magnifier.",
+        "",
+        "",
+    ),
+    "toggle_magnifier_btn": (
+        "Toggles the Magnifier panel and the yellow selection box on the main trace display.",
+        "",
+        "",
+    ),
+    "toolbar_main": (
+        "Shows or hides the 4-stage Workflow Toolbar (Data, Prepare, Analyze, Monitor).",
+        "",
+        "",
+    ),
+    "norm_a": (
+        "Scales each trace independently to its own maximum amplitude.",
+        "Loaded traces.",
+        "NORM A",
+    ),
+    "norm_c": (
+        "Uses one constant global amplitude scale across all visible traces.",
+        "Loaded traces.",
+        "NORM C",
+    ),
+    "norm_aw": (
+        "Scales all traces to the maximum amplitude within the currently visible time window.",
+        "Loaded traces.",
+        "NORM AW",
+    ),
+    "norm_sw": (
+        "Scales each trace independently to its own maximum within the currently visible time window.",
+        "Loaded traces.",
+        "NORM SW",
     ),
 }
 

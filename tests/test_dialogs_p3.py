@@ -164,6 +164,28 @@ class TestPhase3Dialogs(unittest.TestCase):
             dlg.close()
             app.processEvents()
 
+    def test_filter_dialog_period_range_sync_and_low_freq_precision(self) -> None:
+        cfg = get_config()
+        dlg = FilterDialog(dt=0.05, config=cfg)
+        try:
+            dlg.tabs.setCurrentIndex(1)  # Butterworth Designer
+            dlg.but_type.setCurrentIndex(0)  # BP
+            dlg.but_order.setValue(3)
+            dlg.but_t_short.setValue(32.0)
+            dlg.but_t_long.setValue(64.0)
+            self.assertAlmostEqual(dlg.but_f1.value(), 1.0 / 64.0, places=6)
+            self.assertAlmostEqual(dlg.but_f2.value(), 1.0 / 32.0, places=6)
+            self.assertEqual(dlg._current_expr(), "BUTTER BP 0.015625 0.03125 3")
+
+            dlg.but_type.setCurrentText("LP (Lowpass)")
+            self.assertFalse(dlg.but_t_short.isEnabled())
+            dlg.but_t_long.setValue(10.0)
+            self.assertAlmostEqual(dlg.but_f1.value(), 0.1, places=6)
+            self.assertEqual(dlg._current_expr(), "BUTTER LP 0.100 3")
+        finally:
+            dlg.close()
+            app.processEvents()
+
     def test_fk_dialog_calibration_toggle_arf_and_diagnostic_signal(self) -> None:
         cfg = get_config()
         traces = _make_array_traces_with_outlier()

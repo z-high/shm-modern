@@ -371,8 +371,9 @@ class ParameterBoxPanel(QWidget):
             self.lon_spin.setValue(p.lon)
             reg_txt = f"[{p.region_id}] {p.region_name}" if p.region_name else "-"
             self.region_lbl.setText(reg_txt)
+            ml_txt = f"ML:{p.mag_ml:.2f}±{p.d_ml:.2f}" if p.d_ml > 0 else f"ML:{p.mag_ml:.2f}"
             self.mags_lbl.setText(
-                f"ML:{p.mag_ml:.2f}  mb:{p.mag_mb:.2f}  mB:{p.mag_mbb:.2f}\n"
+                f"{ml_txt}  mb:{p.mag_mb:.2f}  mB:{p.mag_mbb:.2f}\n"
                 f"MS:{p.mag_ms:.2f}  Mw:{p.mag_mw:.2f}"
             )
             ev_code = normalize_shm_event_type(p.event_type, dist_deg=p.distance)

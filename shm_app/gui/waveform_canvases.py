@@ -69,6 +69,9 @@ class MainTraceCanvas(QWidget):
     horizontalZoomChanged = pyqtSignal(float)  # current full_span / visible_span factor
     amplitudeZoomChanged = pyqtSignal(float)  # global amplitude zoom factor
     viewChanged = pyqtSignal()  # time window changed by pan / history navigation
+    mlWindowSelected = pyqtSignal(int, float, float)  # (trace_idx, rel_t_lo, rel_t_hi)
+    mlPickModeChanged = pyqtSignal(bool)  # True when 2-click ML amplitude mode is active
+    magnifierEnabledChanged = pyqtSignal(bool)  # True when Magnifier window & selection are active
 
     PICK_HIT_TOLERANCE_PX = 6.0
     ERROR_BAR_HIT_TOLERANCE_PX = 5.0
@@ -78,7 +81,7 @@ class MainTraceCanvas(QWidget):
 
     MARGIN_LEFT = 140
     MARGIN_RIGHT = 24
-    MARGIN_TOP = 28
+    MARGIN_TOP = 8
     MARGIN_BOTTOM = 36
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -98,12 +101,15 @@ class MainTraceCanvas(QWidget):
         self.show_pick_error_bars: bool = True
 
         # Magnifier window highlight state
+        self.magnifier_enabled: bool = True
         self.mag_trace_idx: int = 0
         self.mag_t_lo: float = 0.0
         self.mag_t_hi: float = 30.0
 
-        # Cursor state
+        # Cursor & 2-click ML amplitude window state
         self.cursor_lock_mode: str = "CROSSHAIR"  # 'CROSSHAIR', 'PEAK_LOCK', 'ZERO_LOCK'
+        self.ml_pick_mode: bool = False
+        self._ml_first_click: Optional[Tuple[int, float]] = None  # (trace_idx, view_rel_t)
         self._hover_pos: Optional[QPointF] = None
         self._right_drag_start_t: Optional[float] = None
         self._right_drag_trace_idx: int = 0
@@ -317,7 +323,24 @@ class MainTraceCanvas(QWidget):
     # Pick hit-testing
     # ------------------------------------------------------------------
 
+    def set_magnifier_enabled(self, enabled: bool) -> None:
+        """Enable or disable the yellow Magnifier selection box and drag-to-select."""
+        val = bool(enabled)
+        changed = (val != self.magnifier_enabled)
+        self.magnifier_enabled = val
+        if not val:
+            self._mag_move = None
+            self._left_drag_start_t = None
+            self._left_drag_cur_t = None
+            self._right_drag_start_t = None
+            self._pick_tooltip_cleared()
+        self.update()
+        if changed:
+            self.magnifierEnabledChanged.emit(val)
+
     def _mag_handle_rect(self) -> Optional[QRectF]:
+        if not self.magnifier_enabled:
+            return None
         vis = self.visible_indexed_traces()
         slot_i = self._slot_index(self.mag_trace_idx)
         if not vis or slot_i < 0:
@@ -574,15 +597,6 @@ class MainTraceCanvas(QWidget):
         painter.setFont(self._font_main)
         painter.setPen(self.text_color)
         ref_ep = self.reference_epoch()
-        hdr_text = (
-            f"{self.title}   |   Ref: {format_sh_time(ref_ep) if ref_ep > 0 else 'N/A'}   |   "
-            f"Norm: {self.norm_mode}   Zoom: {self.global_zoom:.2f}x   Lock: {self.cursor_lock_mode}"
-        )
-        painter.drawText(
-            QRectF(self.MARGIN_LEFT + 6, 4, rect.width(), 20),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            hdr_text,
-        )
 
         vis = self.visible_indexed_traces()
         if not vis:
@@ -590,7 +604,7 @@ class MainTraceCanvas(QWidget):
             painter.drawText(
                 rect,
                 Qt.AlignmentFlag.AlignCenter,
-                "No traces loaded. Use File -> Read (or click 'Load Example Data' / press Ctrl+R) to load waveforms.",
+                "No traces loaded. Use File → Open Waveforms (Ctrl+R) or Download Waveforms (Ctrl+G).",
             )
             painter.end()
             self._cache_dirty = False
@@ -681,11 +695,14 @@ class MainTraceCanvas(QWidget):
         # Draw Magnifier highlight box on self.mag_trace_idx (fast overlay)
         self._draw_magnifier_box(painter, rect, vis, slot_h)
 
+        # Draw saved & live-preview ML amplitude windows
+        self._draw_ml_windows(painter, rect, vis, slot_h)
+
         # Highlight hovered pick marker, or live preview of a pick being dragged
         self._draw_pick_overlay(painter, rect, vis, slot_h)
 
         # Draw active left-drag window if dragging
-        if self._left_drag_start_t is not None and self._left_drag_cur_t is not None:
+        if self.magnifier_enabled and self._left_drag_start_t is not None and self._left_drag_cur_t is not None:
             x0 = self.time_to_x(min(self._left_drag_start_t, self._left_drag_cur_t))
             x1 = self.time_to_x(max(self._left_drag_start_t, self._left_drag_cur_t))
             painter.fillRect(QRectF(x0, rect.top(), max(2.0, x1 - x0), rect.height()), QColor(88, 166, 255, 45))
@@ -933,6 +950,8 @@ class MainTraceCanvas(QWidget):
         vis: List[Tuple[int, Trace]],
         slot_h: float,
     ) -> None:
+        if not self.magnifier_enabled:
+            return
         slot_idx = next((i for i, (orig_i, _) in enumerate(vis) if orig_i == self.mag_trace_idx), 0)
         if not (0 <= slot_idx < len(vis)):
             return
@@ -947,6 +966,69 @@ class MainTraceCanvas(QWidget):
         painter.drawRect(box)
         # Grip bar: drag it (or Ctrl+drag anywhere) to move the window without changing its length
         painter.fillRect(QRectF(x0, y0 + 1, max(12.0, x1 - x0), self.MAG_HANDLE_H), QColor(255, 215, 0, 170))
+
+    def set_ml_pick_mode(self, enabled: bool) -> None:
+        """Enable or disable interactive 2-click Amplitude -> ml window selection mode."""
+        val = bool(enabled)
+        changed = (val != self.ml_pick_mode)
+        self.ml_pick_mode = val
+        self._ml_first_click = None
+        if val:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.unsetCursor()
+        self.update()
+        if changed:
+            self.mlPickModeChanged.emit(val)
+
+    def reset_ml_first_click(self) -> None:
+        """Clear any pending first click in 2-click ML mode."""
+        if self._ml_first_click is not None:
+            self._ml_first_click = None
+            self.update()
+
+    def _draw_ml_windows(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        vis: List[Tuple[int, Trace]],
+        slot_h: float,
+    ) -> None:
+        ref_ep = self.reference_epoch()
+        ml_pen = QPen(QColor("#3fb950"), 1.2, Qt.PenStyle.DashLine)
+        for slot_i, (_orig_i, tr) in enumerate(vis):
+            win = tr.extra_headers.get("ml_window")
+            if isinstance(win, (tuple, list)) and len(win) == 2:
+                w_lo = float(win[0]) + tr.display_offset - ref_ep
+                w_hi = float(win[1]) + tr.display_offset - ref_ep
+                x0 = max(rect.left(), min(rect.right(), self.time_to_x(min(w_lo, w_hi))))
+                x1 = max(rect.left(), min(rect.right(), self.time_to_x(max(w_lo, w_hi))))
+                if x1 > x0 + 1.0:
+                    y0 = self.slot_top(slot_i, slot_h)
+                    box = QRectF(x0, y0 + 2, x1 - x0, slot_h - 4)
+                    painter.fillRect(box, QColor(63, 185, 80, 38))
+                    painter.setPen(ml_pen)
+                    painter.drawRect(box)
+                    pk_ml = tr.get_pick("ML")
+                    if pk_ml is not None and pk_ml.mag_ml != 0.0:
+                        painter.setPen(QColor("#56d364"))
+                        painter.drawText(QPointF(x0 + 3, y0 + slot_h - 5), f"ml={pk_ml.mag_ml:.2f}")
+
+        if self.ml_pick_mode and self._ml_first_click is not None:
+            f_idx, t1 = self._ml_first_click
+            slot_i = self._slot_index(f_idx)
+            if slot_i >= 0:
+                y0 = self.slot_top(slot_i, slot_h)
+                x1 = self.time_to_x(t1)
+                x2 = self._hover_pos.x() if (self._hover_pos is not None and rect.contains(self._hover_pos)) else x1
+                xa = max(rect.left(), min(rect.right(), min(x1, x2)))
+                xb = max(rect.left(), min(rect.right(), max(x1, x2)))
+                if xb - xa > 1.0:
+                    painter.fillRect(QRectF(xa, y0 + 2, xb - xa, slot_h - 4), QColor(63, 185, 80, 65))
+                painter.setPen(QPen(QColor("#3fb950"), 1.8))
+                painter.drawLine(QPointF(x1, y0 + 1), QPointF(x1, y0 + slot_h - 1))
+                painter.setPen(QColor("#56d364"))
+                painter.drawText(QPointF(x1 + 4, y0 + 14), "ml start (click end)")
 
     def _draw_pick_overlay(
         self,
@@ -1057,9 +1139,26 @@ class MainTraceCanvas(QWidget):
         snapped_ep = self.snap_time_to_feature(tr, click_ep)
 
         if event.button() == Qt.MouseButton.LeftButton:
+            if self.ml_pick_mode:
+                if self._ml_first_click is None or self._ml_first_click[0] != orig_idx:
+                    self._ml_first_click = (orig_idx, rel_t)
+                    self.mag_trace_idx = orig_idx
+                    self.magnifierWindowChanged.emit(self.mag_trace_idx, self.mag_t_lo, self.mag_t_hi)
+                    self.update()
+                    return
+                first_t = self._ml_first_click[1]
+                self._ml_first_click = None
+                tr_rel_start = tr.start_epoch + tr.display_offset - ref_ep
+                lo = min(first_t, rel_t) - tr_rel_start
+                hi = max(first_t, rel_t) - tr_rel_start
+                if hi - lo > max(1e-6, tr.delta):
+                    self.mlWindowSelected.emit(orig_idx, lo, hi)
+                self.update()
+                return
+
             handle = self._mag_handle_rect()
             ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
-            if ctrl or (handle is not None and handle.contains(pos)):
+            if self.magnifier_enabled and (ctrl or (handle is not None and handle.contains(pos))):
                 self._mag_move = (rel_t, self.mag_t_lo, self.mag_t_hi)
                 self.setCursor(Qt.CursorShape.SizeHorCursor)
                 return
@@ -1094,6 +1193,12 @@ class MainTraceCanvas(QWidget):
                     self._left_press_pos = None
                     self._left_press_info = None
                     self.setCursor(Qt.CursorShape.SizeHorCursor)
+                elif not self.magnifier_enabled:
+                    # With Magnifier disabled, every left click on any trace places a pick directly
+                    self._left_drag_start_t = None
+                    self._left_drag_cur_t = None
+                    self._left_press_pos = pos
+                    self._left_press_info = (orig_idx, snapped_ep, rel_t)
                 elif prev_mag_idx != orig_idx:
                     # Switching to a different trace only moves the Magnifier focus without placing a pick
                     self._left_drag_start_t = rel_t
@@ -1105,7 +1210,7 @@ class MainTraceCanvas(QWidget):
                     self._left_drag_cur_t = None
                     self._left_press_pos = pos
                     self._left_press_info = (orig_idx, snapped_ep, rel_t)
-            if prev_mag_idx != orig_idx:
+            if self.magnifier_enabled and prev_mag_idx != orig_idx:
                 self.magnifierWindowChanged.emit(self.mag_trace_idx, self.mag_t_lo, self.mag_t_hi)
             self.update()
 
@@ -1118,6 +1223,10 @@ class MainTraceCanvas(QWidget):
             self.update()
 
         elif event.button() == Qt.MouseButton.RightButton:
+            if self.ml_pick_mode and self._ml_first_click is not None:
+                self._ml_first_click = None
+                self.update()
+                return
             # Quick click -> context menu (on release); drag -> position/resize Magnifier window
             self._right_drag_start_t = rel_t
             self._right_drag_trace_idx = orig_idx
@@ -1139,6 +1248,14 @@ class MainTraceCanvas(QWidget):
         super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape and self.ml_pick_mode:
+            if self._ml_first_click is not None:
+                self._ml_first_click = None
+                self.update()
+            else:
+                self.set_ml_pick_mode(False)
+            event.accept()
+            return
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self._hover_pick is not None:
             oi, pk = self._hover_pick
             self._hover_pick = None
@@ -1225,13 +1342,13 @@ class MainTraceCanvas(QWidget):
             amp = float(tr.data[s_idx]) if tr.length > 0 else 0.0
             self.cursorMoved.emit(orig_idx, ep, amp)
 
-            if (event.buttons() & Qt.MouseButton.RightButton) and self._right_drag_start_t is not None:
+            if self.magnifier_enabled and (event.buttons() & Qt.MouseButton.RightButton) and self._right_drag_start_t is not None:
                 if self._right_moved and abs(rel_t - self._right_drag_start_t) > 0.2:
                     self.mag_trace_idx = self._right_drag_trace_idx
                     self.mag_t_lo = min(self._right_drag_start_t, rel_t)
                     self.mag_t_hi = max(self._right_drag_start_t, rel_t)
                     self.magnifierWindowChanged.emit(self.mag_trace_idx, self.mag_t_lo, self.mag_t_hi)
-            elif (event.buttons() & Qt.MouseButton.LeftButton) and self._left_drag_start_t is not None:
+            elif self.magnifier_enabled and (event.buttons() & Qt.MouseButton.LeftButton) and self._left_drag_start_t is not None:
                 if self._left_drag_cur_t is not None or (
                     self._left_press_pos is not None
                     and abs(pos.x() - self._left_press_pos.x()) > self.LEFT_DRAG_THRESHOLD_PX
@@ -1295,7 +1412,7 @@ class MainTraceCanvas(QWidget):
                 self.unsetCursor()
                 self.update()
                 return
-            if self._left_drag_start_t is not None and self._left_drag_cur_t is not None:
+            if self.magnifier_enabled and self._left_drag_start_t is not None and self._left_drag_cur_t is not None:
                 lo = min(self._left_drag_start_t, self._left_drag_cur_t)
                 hi = max(self._left_drag_start_t, self._left_drag_cur_t)
                 if hi - lo > 0.3:

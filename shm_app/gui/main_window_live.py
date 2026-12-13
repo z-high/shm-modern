@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from shm_app.gui.help_texts import apply_tutorial_tooltips, register_tutorial_help
 from shm_app.gui.world_map import WorldMapDialog
@@ -31,8 +31,14 @@ class _MainWindowLiveMixin:
         stations: Optional[Sequence[str]] = None,
         start_epoch: Optional[float] = None,
         duration_sec: Optional[float] = None,
+        mode: Optional[str] = None,
+        center_coords: Optional[Tuple[float, float]] = None,
     ) -> None:
         dlg = self._find_open_dialog(BGRFetchDialog)
+        p = self.engine.current_params
+        ev_coords: Optional[Tuple[float, float]] = center_coords
+        if ev_coords is None and (abs(p.lat) > 1e-6 or abs(p.lon) > 1e-6):
+            ev_coords = (float(p.lat), float(p.lon))
         if dlg is None:
             view_win = None
             if self.engine.traces:
@@ -42,14 +48,20 @@ class _MainWindowLiveMixin:
             dlg = BGRFetchDialog(
                 config=self.config,
                 view_window=view_win,
-                origin_str=self.engine.current_params.origin,
+                origin_str=p.origin,
                 workspace_stations=self._workspace_stations(),
+                event_coords=ev_coords,
+                initial_mode=mode or "networks",
                 parent=self,
             )
             dlg.waveformsDownloaded.connect(self._on_bgr_waveforms_downloaded)
             self._show_nonmodal(dlg)
         else:
             self._raise_nonmodal(dlg)
+            if mode is not None:
+                dlg.set_mode(mode)
+            if ev_coords is not None:
+                dlg.set_mass_center(ev_coords[0], ev_coords[1])
 
         if stations:
             dlg._apply_station_preset([str(s) for s in stations])
@@ -58,6 +70,9 @@ class _MainWindowLiveMixin:
 
     def action_open_bgr_fetch_dialog(self) -> None:
         self._open_bgr_fetch_prefilled()
+
+    def action_open_mass_download_dialog(self) -> None:
+        self._open_bgr_fetch_prefilled(mode="mass")
 
     def _on_bgr_waveforms_downloaded(self, traces: list, append_mode: bool, msg: str) -> None:
         if not traces:
@@ -98,14 +113,20 @@ class _MainWindowLiveMixin:
         self._show_nonmodal(dlg)
 
     def _on_live_open_in_bgr(self, entry) -> None:
+        coords = (float(entry.event.lat), float(entry.event.lon))
         if entry.plan is not None:
             self._open_bgr_fetch_prefilled(
                 stations=[t.station for t in entry.plan.targets],
                 start_epoch=entry.plan.start_epoch,
                 duration_sec=entry.plan.duration_sec,
+                center_coords=coords,
             )
         else:
-            self._open_bgr_fetch_prefilled(start_epoch=entry.event.origin_epoch - 30.0, duration_sec=600.0)
+            self._open_bgr_fetch_prefilled(
+                start_epoch=entry.event.origin_epoch - 30.0,
+                duration_sec=600.0,
+                center_coords=coords,
+            )
 
     def _on_live_show_on_map(self, event_id: str) -> None:
         self.action_open_world_map()

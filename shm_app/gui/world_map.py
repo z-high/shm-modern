@@ -37,6 +37,7 @@ from shm_app.core.config_station import (
 )
 from shm_app.core.models import AnalysisParamSet
 from shm_app.core.time_utils import parse_sh_time
+from shm_app.gui.collapsible import CollapsibleSection
 from shm_app.gui.help_texts import register_tutorial_help
 from shm_app.gui.map_helpers import (
     distance_ring_segments,
@@ -217,7 +218,8 @@ class WorldMapDialog(QDialog):
         root.setSpacing(6)
 
         root.addLayout(self._build_top_toolbar())
-        root.addLayout(self._build_layer_bar())
+        self.sec_layers = self._build_layer_bar()
+        root.addWidget(self.sec_layers)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         map_holder = QWidget()
@@ -303,8 +305,10 @@ class WorldMapDialog(QDialog):
         bar.addWidget(btn_refresh)
         return bar
 
-    def _build_layer_bar(self) -> QGridLayout:
+    def _build_layer_bar(self) -> CollapsibleSection:
+        sec = CollapsibleSection("Map Layers", expanded=False)
         layer_bar = QGridLayout()
+        layer_bar.setContentsMargins(0, 0, 0, 0)
         layer_bar.setHorizontalSpacing(12)
         layer_bar.setVerticalSpacing(4)
 
@@ -332,12 +336,26 @@ class WorldMapDialog(QDialog):
             (self.chk_rings, "Concentric Distance Rings", "wmap_layer_rings", "Draw 30/60/90/120 deg circles around active event or reference station"),
             (self.chk_quarries, "German Quarry Sites", "wmap_layer_quarries", "Show quarry blasting sites from german_quarries.dat"),
         ]
+        self._layer_checks = [cb for cb, _t, _k, _tip in specs]
         for idx, (cb, title, hkey, tip) in enumerate(specs):
-            cb.toggled.connect(lambda _v: self.redraw_map())
+            cb.toggled.connect(self._on_layer_toggled)
             register_tutorial_help(cb, title, hkey, "", tip)
             layer_bar.addWidget(cb, idx // 4, idx % 4)
         layer_bar.setColumnStretch(4, 1)
-        return layer_bar
+        sec.add_layout(layer_bar)
+        self._update_layer_summary(sec)
+        return sec
+
+    def _update_layer_summary(self, sec: Optional[CollapsibleSection] = None) -> None:
+        target = sec or getattr(self, "sec_layers", None)
+        if target is None or not hasattr(self, "_layer_checks"):
+            return
+        active = sum(1 for cb in self._layer_checks if cb.isChecked())
+        target.set_summary(f"{active} / {len(self._layer_checks)} layers active")
+
+    def _on_layer_toggled(self, _v: bool) -> None:
+        self._update_layer_summary()
+        self.redraw_map()
 
     def _build_inspector_panel(self) -> QFrame:
         insp_frame = QFrame()
@@ -408,14 +426,14 @@ class WorldMapDialog(QDialog):
         )
         insp_l.addWidget(self.btn_load_live)
 
-        self.btn_open_bgr = QPushButton("Open in BGR / FDSN Downloader...")
+        self.btn_open_bgr = QPushButton("Open in Waveform Downloader...")
         self.btn_open_bgr.clicked.connect(self._on_open_selected_in_bgr)
         register_tutorial_help(
             self.btn_open_bgr,
-            "Open Selection in BGR Downloader",
+            "Open Selection in Waveform Downloader",
             "wmap_bgr_fetch",
             "",
-            "Prefill BGR FDSN Downloader with selected station or event window",
+            "Prefill Waveform Downloader with selected station or event window",
         )
         insp_l.addWidget(self.btn_open_bgr)
 

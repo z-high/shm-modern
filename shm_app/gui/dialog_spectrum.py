@@ -30,6 +30,7 @@ from matplotlib.figure import Figure
 from shm_app.core.config_station import SHMConfig, get_config
 from shm_app.core.fit_models import FitDiagnosticResult
 from shm_app.core.models import Trace
+from shm_app.gui.collapsible import CollapsibleSection
 from shm_app.gui.help_texts import register_tutorial_help
 from shm_app.gui.ui_helpers import (
     add_dark_colorbar,
@@ -187,9 +188,13 @@ class SpectrumDialog(QDialog):
         ctrl_grid.setColumnStretch(6, 1)
         layout.addLayout(ctrl_grid)
 
-        # Brune / Boatwright w^-2 Source Inversion Controls (M-09)
-        brune_grp = QGroupBox("Brune / Boatwright w^-2 Source Inversion")
-        brune_grid = QGridLayout(brune_grp)
+        # Collapsible Brune / Boatwright Source Inversion Controls
+        self.sec_brune = CollapsibleSection(
+            "Brune / Boatwright ω⁻² Source Inversion",
+            expanded=False,
+            summary="Model: Brune · Fit t*",
+        )
+        brune_grid = QGridLayout()
         brune_grid.setSpacing(6)
 
         self.brune_model_combo = QComboBox()
@@ -247,7 +252,8 @@ class SpectrumDialog(QDialog):
         brune_grid.addWidget(self.noise_hi_spin, 1, 5, 1, 2)
         brune_grid.addWidget(self.btn_fit_brune, 1, 7, 1, 2)
         brune_grid.setColumnStretch(9, 1)
-        layout.addWidget(brune_grp)
+        self.sec_brune.add_layout(brune_grid)
+        layout.addWidget(self.sec_brune)
 
         self.fit_label = QLabel("")
         self.fit_label.setStyleSheet("color: #ffa657; font-weight: bold;")

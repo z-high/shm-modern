@@ -13,8 +13,8 @@ import weakref
 import numpy as np
 
 from PyQt6 import sip
-from PyQt6.QtCore import QPoint, QTimer, Qt
-from PyQt6.QtGui import QCloseEvent
+from PyQt6.QtCore import QByteArray, QPoint, QTimer, Qt
+from PyQt6.QtGui import QAction, QCloseEvent
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -51,6 +51,15 @@ from shm_app.core.session import SessionManager, resolve_session_path
 from shm_app.core.time_utils import format_sh_time
 from shm_app.gui.dialogs_analysis import FilterDialog
 from shm_app.gui.dialogs_io import ReadDataDialog
+from shm_app.gui.dock_layout import (
+    configure_qgis_dock_workspace,
+    install_qgis_title_bar,
+    make_qgis_dock,
+    reset_qgis_dock_layout,
+    restore_dock_state_from_settings,
+    save_dock_state_to_settings,
+    set_docks_locked,
+)
 from shm_app.gui.fit_dialog import FitDiagnosticWindow
 from shm_app.gui.help_texts import apply_tutorial_tooltips, register_tutorial_help, render_tooltip
 from shm_app.gui.main_window_analysis import _MainWindowAnalysisMixin
@@ -149,16 +158,17 @@ class SHMMainWindow(
             parent=self,
         )
 
-        self.setWindowTitle("SeismicHandler Motif (SHM 3.0 Modernized)")
+        self.setWindowTitle("SHM-Modern — SeismicHandler")
         self.resize(1380, 860)
         self._apply_dark_stylesheet()
 
-        # Central vertical splitter: Main Multi-Trace Canvas (top), Magnifier Canvas (middle), Command Console (bottom)
-        self.central_splitter = QSplitter(Qt.Orientation.Vertical)
+        # Central Main Multi-Trace Canvas + QGIS-style Dockable Tiles (Magnifier, Console, Phase, Params, Fit)
         self.main_canvas = MainTraceCanvas()
         self.mag_canvas = MagnifierCanvas()
+        self.mag_canvas.setMinimumHeight(80)
         self.engine.norm_mode = self.main_canvas.norm_mode
         self._synced_view_window_version: int = self.engine._view_window_version
+        self._syncing_magnifier_state: bool = False
 
         # Command Console Widget
         console_widget = QWidget()
@@ -167,7 +177,7 @@ class SHMMainWindow(
         console_layout.setSpacing(2)
         self.console_log = QTextEdit()
         self.console_log.setReadOnly(True)
-        self.console_log.setMaximumHeight(110)
+        self.console_log.setMinimumHeight(44)
         self.console_log.setFontFamily("Monospace")
 
         cmd_row = QHBoxLayout()
@@ -267,35 +277,69 @@ class SHMMainWindow(
         h_bar_l.addWidget(self.row_slider)
         h_bar_l.addWidget(self.row_label)
 
+        h_bar_l.addSpacing(8)
+        self.btn_magnifier_toggle = QPushButton("Magnifier")
+        self.btn_magnifier_toggle.setObjectName("magnifier_toggle_btn")
+        self.btn_magnifier_toggle.setCheckable(True)
+        self.btn_magnifier_toggle.setChecked(True)
+        self.btn_magnifier_toggle.setAutoDefault(False)
+        self.btn_magnifier_toggle.setDefault(False)
+        self.btn_magnifier_toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_magnifier_toggle.toggled.connect(self.set_magnifier_enabled)
+        register_tutorial_help(
+            self.btn_magnifier_toggle,
+            "Toggle Magnifier",
+            "toggle_magnifier_btn",
+            "F4",
+            "Show/hide the Magnifier tile and enable/disable the yellow selection box on the main canvas",
+        )
+        h_bar_l.addWidget(self.btn_magnifier_toggle)
+
         canvas_grid.addWidget(self.main_canvas, 0, 0)
         canvas_grid.addWidget(self.v_scroll, 0, 1)
         canvas_grid.addWidget(h_bar, 1, 0)
 
-        self.central_splitter.addWidget(canvas_container)
-        self.central_splitter.addWidget(self.mag_canvas)
-        self.central_splitter.addWidget(console_widget)
-        self.central_splitter.setStretchFactor(0, 6)
-        self.central_splitter.setStretchFactor(1, 2)
-        self.central_splitter.setStretchFactor(2, 1)
-        self.setCentralWidget(self.central_splitter)
+        self.setCentralWidget(canvas_container)
+
+        # Bottom Dock: Magnifier (optional, closable, movable, floatable)
+        self.magnifier_dock = make_qgis_dock(
+            "Magnifier",
+            "dock_magnifier",
+            self.mag_canvas,
+            self,
+            min_width=240,
+            min_height=105,
+        )
+
+        # Bottom Dock: Command Console
+        self.console_dock = make_qgis_dock(
+            "Command Console",
+            "dock_console",
+            console_widget,
+            self,
+            min_width=220,
+            min_height=95,
+        )
 
         # Right Dock: Phase Dialog Panel (wrapped in QScrollArea so height can shrink <= 800 px)
         self.phase_dock = QDockWidget("Phase Picking Box", self)
         self.phase_panel = PhaseDialogPanel(self)
         self.phase_dock.setWidget(self._wrap_dock_scroll(self.phase_panel))
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.phase_dock)
+        install_qgis_title_bar(self.phase_dock, "dock_phase")
 
         # Right Dock: Parameter Box Panel (wrapped in QScrollArea so height can shrink <= 800 px)
         self.param_dock = QDockWidget("Analysis Parameter Box", self)
         self.param_panel = ParameterBoxPanel(self.engine.param_sets, self, config=self.config)
         self.param_dock.setWidget(self._wrap_dock_scroll(self.param_panel))
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.param_dock)
+        install_qgis_title_bar(self.param_dock, "dock_param")
 
         # Bottom Dock: Fit Diagnostics & Inversion Residuals
         self.fit_bridge = FitDiagnosticBridge(self)
         self.fit_dock = FitDiagnosticWindow(self, bridge=self.fit_bridge)
-        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.fit_dock)
-        self.fit_dock.hide()
+        install_qgis_title_bar(self.fit_dock, "dock_fit")
+
+        configure_qgis_dock_workspace(self)
+        self.magnifier_dock.toggleViewAction().toggled.connect(self._on_magnifier_dock_toggled)
         self.engine.fit_diagnostic_callback = self.fit_bridge.fitDiagnosticAvailable.emit
         self.fit_bridge.fitDiagnosticAvailable.connect(self._on_fit_diagnostic_received)
         self.fit_bridge.recomputeFitRequested.connect(self._on_recompute_fit_requested)
@@ -378,6 +422,8 @@ class SHMMainWindow(
         self.main_canvas.magnifierWindowChanged.connect(self._on_magnifier_window_changed)
         self.main_canvas.cursorMoved.connect(self._on_cursor_moved)
         self.main_canvas.cursorModeCycled.connect(self._on_cursor_mode_cycled)
+        self.main_canvas.mlWindowSelected.connect(self._on_ml_window_selected)
+        self.main_canvas.mlPickModeChanged.connect(self._on_canvas_ml_mode_changed)
 
         self.mag_canvas.pickPlaced.connect(self._on_magnifier_pick_placed)
         self.mag_canvas.pickDeleteRequested.connect(self._on_pick_delete_requested)
@@ -385,6 +431,8 @@ class SHMMainWindow(
         self.mag_canvas.pickChanged.connect(self._on_pick_changed)
         self.mag_canvas.pickEditStarted.connect(self._on_pick_edit_started)
         self.mag_canvas.amplitudeMeasured.connect(self._on_magnifier_amplitude_measured)
+        self.mag_canvas.mlWindowSelected.connect(self._on_ml_window_selected)
+        self.mag_canvas.mlPickModeChanged.connect(self._on_canvas_ml_mode_changed)
         self.mag_canvas.cursorModeCycled.connect(self._on_cursor_mode_cycled)
         self.mag_canvas.cursorOverlayModeChanged.connect(self._on_mag_cursor_overlay_mode_changed)
 
@@ -398,7 +446,9 @@ class SHMMainWindow(
 
         # Build all 12 SHM Menus and Toolbar
         self._build_menus_and_toolbar()
+        restore_dock_state_from_settings(self)
         self.param_panel.set_norm_mode(self.engine.norm_mode)
+        self._sync_norm_menu(self.engine.norm_mode)
         apply_c_locale(self)
 
         if autoload_example:
@@ -863,6 +913,16 @@ class SHMMainWindow(
                 self.phase_panel.spec_combo.setCurrentIndex(0)  # Emergent
                 self.status_bar.showMessage("Onset Type: e (Emergent)", 2000)
                 return
+            if text == "m":
+                self._set_ml_pick_mode(not self.main_canvas.ml_pick_mode)
+                return
+            if text == "1" and self.main_canvas.ml_pick_mode:
+                self.main_canvas.reset_ml_first_click()
+                self.status_bar.showMessage(
+                    "ML 2-Click Mode armed: click start and end on a horizontal trace (Esc to cancel).",
+                    4000,
+                )
+                return
             if text in ("1", "2", "3", "4", "5", "6", "7", "8", "9"):
                 self.phase_panel.qual_spin.setValue(int(text))
                 self.status_bar.showMessage(f"Pick Quality set to {text}", 2000)
@@ -913,18 +973,24 @@ class SHMMainWindow(
                     self._unfiltered_by_uid[uid] = raw_copy
         self._sync_unfiltered_backup_view()
 
+    @staticmethod
+    def _raw_matches_trace(raw: Trace, tr: Trace) -> bool:
+        if raw.length != tr.length or abs(raw.delta - tr.delta) > 1e-6 or raw.station != tr.station:
+            return False
+        if raw.channel3 == tr.channel3:
+            return True
+        orig_comp = tr.extra_headers.get("_orig_comp")
+        if orig_comp and raw.comp == orig_comp and raw.channel3[:-1] == tr.channel3[:-1]:
+            return True
+        return False
+
     def _invalidate_stale_unfiltered(self) -> None:
         for tr in self.engine.traces:
             uid = tr.extra_headers.get("_raw_uid")
             if not uid or uid not in self._unfiltered_by_uid:
                 continue
             raw = self._unfiltered_by_uid[uid]
-            if (
-                raw.length != tr.length
-                or abs(raw.delta - tr.delta) > 1e-6
-                or raw.station != tr.station
-                or raw.channel3 != tr.channel3
-            ):
+            if not self._raw_matches_trace(raw, tr):
                 if tr.filter_name == "NONE":
                     raw_copy = tr.copy(copy_picks=False)
                     raw_copy.extra_headers["_raw_uid"] = uid
@@ -938,6 +1004,7 @@ class SHMMainWindow(
         if self.main_canvas.norm_mode != mode:
             self.main_canvas.norm_mode = mode
         self.param_panel.set_norm_mode(mode)
+        self._sync_norm_menu(mode)
         eng_zoom = max(0.05, min(200.0, float(self.engine.global_zoom)))
         if abs(self.main_canvas.global_zoom - eng_zoom) > 1e-9:
             self.main_canvas.global_zoom = eng_zoom
@@ -1084,9 +1151,14 @@ class SHMMainWindow(
             return
         self.param_panel.refresh_from_model()
         self._sync_open_world_map()
+        from shm_app.gui.dialog_ml import LocalMagnitudeDialog
+
+        ml_dlg = self._find_open_dialog(LocalMagnitudeDialog)
+        if ml_dlg is not None:
+            ml_dlg.refresh()
         msg = (
             f"Amplitude ({res['station']}): A={res['ampl_nm']:.1f} nm, T={res['period']:.2f} s  ->  "
-            f"mb={res['mb']:.2f}, ML={res['ml']:.2f}, MS={res['ms']:.2f}, mB={res['mbb']:.2f}"
+            f"mb={res['mb']:.2f}, ML={res['ml']:.2f} (Mean={res['mean_ml']:.2f}), MS={res['ms']:.2f}, mB={res['mbb']:.2f}"
         )
         self._append_console_log(msg)
         self.status_bar.showMessage(msg, 6000)
@@ -1117,10 +1189,29 @@ class SHMMainWindow(
             self._on_depth_phase_check_toggled(True)
         self._sync_open_world_map()
 
+    def _sync_norm_menu(self, mode: str) -> None:
+        norm_actions = getattr(self, "_norm_actions", None)
+        if not norm_actions:
+            return
+        act = norm_actions.get(mode)
+        if act is not None and not act.isChecked():
+            act.blockSignals(True)
+            act.setChecked(True)
+            act.blockSignals(False)
+
+    def action_set_norm_mode(self, mode: str) -> None:
+        if mode not in ("A", "C", "AW", "SW"):
+            return
+        self._on_norm_changed(mode)
+        self.param_panel.set_norm_mode(mode)
+        self._sync_norm_menu(mode)
+        self.status_bar.showMessage(f"Normalization: {mode}", 3000)
+
     def _on_norm_changed(self, mode: str) -> None:
         self.engine.norm_mode = mode
         self.main_canvas.norm_mode = mode
         self.main_canvas.invalidate_cache()
+        self._sync_norm_menu(mode)
 
     def _on_cursor_mode_cycled(self, mode: str) -> None:
         if self.main_canvas.cursor_lock_mode != mode:
@@ -1290,13 +1381,7 @@ class SHMMainWindow(
         """Restore raw or pre-overlay globally filtered waveform when clearing an overlay filter."""
         uid = tr.extra_headers.get("_raw_uid")
         raw_tr = self._unfiltered_by_uid.get(uid) if uid else None
-        if (
-            raw_tr is None
-            or raw_tr.length != tr.length
-            or abs(raw_tr.delta - tr.delta) > 1e-6
-            or raw_tr.station != tr.station
-            or raw_tr.channel3 != tr.channel3
-        ):
+        if raw_tr is None or not self._raw_matches_trace(raw_tr, tr):
             return
         if tr.filter_name == "NONE":
             tr.data = raw_tr.data.copy()
@@ -1440,16 +1525,15 @@ class SHMMainWindow(
         for cur_tr in self.engine.traces:
             uid = cur_tr.extra_headers.get("_raw_uid")
             raw_tr = self._unfiltered_by_uid.get(uid) if uid else None
-            if (
-                raw_tr is not None
-                and raw_tr.length == cur_tr.length
-                and abs(raw_tr.delta - cur_tr.delta) <= 1e-6
-                and raw_tr.station == cur_tr.station
-                and raw_tr.channel3 == cur_tr.channel3
-            ):
+            if raw_tr is not None and self._raw_matches_trace(raw_tr, cur_tr):
                 cur_tr.data = raw_tr.data.copy()
                 cur_tr.delta = raw_tr.delta
+                cur_tr.comp = raw_tr.comp
+                cur_tr.extra_headers.pop("_orig_comp", None)
                 restored += 1
+            cur_tr.extra_headers.pop("ampl_unit", None)
+            cur_tr.extra_headers.pop("wa_static_gain", None)
+            cur_tr.extra_headers.pop("ml_window", None)
             cur_tr.filter_name = "NONE"
         self.refresh_views()
         if restored:
@@ -1545,7 +1629,75 @@ class SHMMainWindow(
             self._exec_engine_checked(f"ROT3 {p.azimuth}", title="3D Rotation")
         self.refresh_views()
 
+    # ------------------------------------------------------------------
+    # QGIS-Style Dockable Workspace & Optional Magnifier
+    # ------------------------------------------------------------------
+    def is_magnifier_enabled(self) -> bool:
+        return bool(self.main_canvas.magnifier_enabled)
+
+    def set_magnifier_enabled(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if self._syncing_magnifier_state:
+            return
+        self._syncing_magnifier_state = True
+        try:
+            self.main_canvas.set_magnifier_enabled(val)
+            self.magnifier_dock.setVisible(val)
+            if self.btn_magnifier_toggle.isChecked() != val:
+                self.btn_magnifier_toggle.setChecked(val)
+            act = self.magnifier_dock.toggleViewAction()
+            if act.isChecked() != val:
+                act.setChecked(val)
+        finally:
+            self._syncing_magnifier_state = False
+
+    def _on_magnifier_dock_toggled(self, visible_or_enabled: bool) -> None:
+        if self._syncing_magnifier_state:
+            return
+        self.set_magnifier_enabled(bool(visible_or_enabled))
+
+    def action_reset_panel_layout(self) -> None:
+        reset_qgis_dock_layout(self)
+        self.status_bar.showMessage("Panel layout reset to default.", 3000)
+
+    def action_toggle_lock_panels(self, locked: bool) -> None:
+        set_docks_locked(self, bool(locked))
+        self.status_bar.showMessage(
+            "Panel layout locked." if locked else "Panel layout unlocked.", 3000
+        )
+
+    def save_panel_layout(self) -> bytes:
+        return bytes(self.saveState())
+
+    def restore_panel_layout(self, state: bytes) -> bool:
+        return bool(self.restoreState(QByteArray(state)))
+
+    def createPopupMenu(self) -> Optional[QMenu]:
+        menu = super().createPopupMenu()
+        if menu is None:
+            menu = QMenu(self)
+        menu.addSeparator()
+        act_lock = QAction("Lock Panel Layout", menu)
+        act_lock.setCheckable(True)
+        act_lock.setChecked(bool(getattr(self, "_docks_locked", False)))
+        act_lock.toggled.connect(self._sync_lock_panels_action)
+        menu.addAction(act_lock)
+        act_reset = QAction("Reset Panel Layout", menu)
+        act_reset.triggered.connect(self.action_reset_panel_layout)
+        menu.addAction(act_reset)
+        return menu
+
+    def _sync_lock_panels_action(self, locked: bool) -> None:
+        act = getattr(self, "act_lock_panels", None)
+        if act is not None and act.isChecked() != locked:
+            act.setChecked(locked)
+        else:
+            self.action_toggle_lock_panels(locked)
+
     def action_zoom_to_magnifier(self) -> None:
+        if not self.main_canvas.magnifier_enabled:
+            self.status_bar.showMessage("Magnifier is disabled (press F4 or View → Panels to enable).", 4000)
+            return
         self.main_canvas.push_view_history()
         self.main_canvas.view_t_lo = self.main_canvas.mag_t_lo
         self.main_canvas.view_t_hi = self.main_canvas.mag_t_hi
@@ -1553,6 +1705,9 @@ class SHMMainWindow(
         self.main_canvas.invalidate_cache()
 
     def action_cut_to_magnifier(self) -> None:
+        if not self.main_canvas.magnifier_enabled:
+            self.status_bar.showMessage("Magnifier is disabled (press F4 or View → Panels to enable).", 4000)
+            return
         if not self.engine.traces:
             self.status_bar.showMessage("No traces loaded to cut.", 4000)
             return
@@ -1617,6 +1772,7 @@ class SHMMainWindow(
         self.refresh_views()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        save_dock_state_to_settings(self)
         if hasattr(self, "_state_timer") and self._state_timer is not None:
             self._state_timer.stop()
         if hasattr(self, "_autosave_timer") and self._autosave_timer is not None:

@@ -323,10 +323,86 @@ class _IOCommandsMixin:
         from shm_app.plugins.bgr_fetch import (
             BGR_FDSN_DATASELECT_URL,
             DEFAULT_DOWNLOAD_DIR,
+            DEG_TO_KM,
+            MassDownloadSpec,
+            PROVIDER_PRESETS,
             expand_channels,
             fetch_bgr_waveforms,
+            mass_download_waveforms,
             parse_station_list,
+            parse_time_input,
         )
+
+        out_dir = quals.get("OUT", DEFAULT_DOWNLOAD_DIR)
+        loc = quals.get("LOC", quals.get("LOCATION", "*"))
+        append = "APPEND" in quals
+        build_sfd = "NOSFD" not in quals
+
+        if "MASS" in quals or "RADIUS" in quals:
+            # FETCH /MASS <lat> <lon> <max_rad_km> [<channels>] <start_time> <duration>
+            if len(args) >= 6:
+                lat = float(args[0])
+                lon = float(args[1])
+                rad_km = float(args[2])
+                channels = expand_channels(args[3])
+                start_str = args[4]
+                dur_s = float(args[5])
+            elif len(args) == 5:
+                lat = float(args[0])
+                lon = float(args[1])
+                rad_km = float(args[2])
+                channels = expand_channels(quals.get("CHA", quals.get("CHAN", "HH?,BH?")))
+                start_str = args[3]
+                dur_s = float(args[4])
+            else:
+                raise ValueError(
+                    "FETCH /MASS usage: FETCH /MASS <lat> <lon> <radius_km> [<channels>] <start_time> <duration>"
+                )
+            unit = quals.get("UNIT", "KM").upper()
+            max_rad_deg = rad_km if unit.startswith("DEG") else (rad_km / DEG_TO_KM)
+            min_rad_raw = float(quals.get("MINRAD", 0.0))
+            min_rad_deg = min_rad_raw if unit.startswith("DEG") else (min_rad_raw / DEG_TO_KM)
+            prov_spec = quals.get("PROVIDERS", quals.get("PROV", ""))
+            if prov_spec:
+                providers = tuple(p.strip() for p in prov_spec.split(",") if p.strip())
+            else:
+                providers = PROVIDER_PRESETS["central_europe"][1]
+
+            spec = MassDownloadSpec(
+                center_lat=lat,
+                center_lon=lon,
+                min_radius_deg=min_rad_deg,
+                max_radius_deg=max_rad_deg,
+                start_epoch=parse_time_input(start_str),
+                duration=dur_s,
+                channels=tuple(channels),
+                location=loc,
+                network=quals.get("NET", quals.get("NETWORK", "*")),
+                providers=providers,
+                use_eida_routing=("NOROUTING" not in quals),
+                prefer_best_channel=("ALLBANDS" not in quals),
+                min_interstation_km=float(quals.get("MINSPACE", 0.0)),
+                max_stations=int(quals.get("MAXSTA", 0)),
+                azimuthal_balance=("AZIMUTHAL" in quals),
+                download_stationxml=("NOXML" not in quals),
+            )
+            _disc, summary = mass_download_waveforms(
+                spec,
+                output_dir=out_dir,
+                build_sfd=build_sfd,
+                config=self.config,
+            )
+            if append:
+                self.traces.extend(summary.traces)
+            elif summary.traces:
+                self.traces = list(summary.traces)
+            ok_cnt = sum(1 for r in summary.results if r.status == "ok")
+            msg = (
+                f"Mass-fetched {len(summary.traces)} Mini-SEED trace(s) from {ok_cnt}/{len(summary.results)} "
+                f"station(s) within {max_rad_deg * DEG_TO_KM:.0f} km into {summary.output_dir}"
+            )
+            self.emit(msg)
+            return msg
 
         if len(args) >= 5:
             network = args[0]
@@ -351,11 +427,8 @@ class _IOCommandsMixin:
                 "FETCH usage: FETCH /BGR <network> <stations> <channels> <start_time> <duration>"
             )
 
-        out_dir = quals.get("OUT", DEFAULT_DOWNLOAD_DIR)
-        loc = quals.get("LOC", quals.get("LOCATION", "*"))
         base_url = quals.get("URL", BGR_FDSN_DATASELECT_URL)
-        append = "APPEND" in quals
-        build_sfd = "NOSFD" not in quals
+        download_xml = "XML" in quals or "STATIONXML" in quals
 
         summary = fetch_bgr_waveforms(
             stations=stations,
@@ -368,6 +441,7 @@ class _IOCommandsMixin:
             base_url=base_url,
             build_sfd=build_sfd,
             config=self.config,
+            download_stationxml=download_xml,
         )
         if append:
             self.traces.extend(summary.traces)

@@ -360,7 +360,9 @@ def format_ev2view_summary(param: AnalysisParamSet, picks: List[PhasePick]) -> s
         f"  Distance / BAZ : {param.distance:6.2f} deg   /  {param.azimuth:6.2f} deg",
         f"  Slowness       : {param.slowness:6.2f} s/deg",
         f"  Source Region  : [{param.region_id}] {param.region_name or 'Unknown'}",
-        f"  Magnitudes     : ML={param.mag_ml:.2f}  mb={param.mag_mb:.2f}  MS={param.mag_ms:.2f}  mB={param.mag_mbb:.2f}",
+        f"  Magnitudes     : ML={param.mag_ml:.2f}"
+        + (f" (+/- {param.d_ml:.2f})" if param.d_ml > 0 else "")
+        + f"  mb={param.mag_mb:.2f}  MS={param.mag_ms:.2f}  mB={param.mag_mbb:.2f}",
         f"  Source / Type  : {param.source} / {param.event_type}",
     ]
     if param.comment:
@@ -373,7 +375,10 @@ def format_ev2view_summary(param: AnalysisParamSet, picks: List[PhasePick]) -> s
         ]
     )
     for p in picks:
-        mag_val = p.mag_mb or p.mag_ml or p.mag_ms or p.mag_mbb
+        if p.name == "ML" or (p.mag_ml != 0.0 and p.mag_mb == 0.0 and p.mag_ms == 0.0 and p.mag_mbb == 0.0):
+            mag_val = p.mag_ml
+        else:
+            mag_val = p.mag_mb or p.mag_ml or p.mag_ms or p.mag_mbb
         spec_sign = f"{p.spec or 'e'}{p.sign_char or ' '}"
         lines.append(
             f"  {p.station:<5s}  {p.comp:<3s}  {spec_sign} {p.name:<6s} "

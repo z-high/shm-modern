@@ -69,7 +69,7 @@ class TestMenusAndTutorial(UsabilityBase):
         titles = [a.text().replace("&", "") for a in self.win.menuBar().actions()]
         self.assertEqual(
             titles,
-            ["File", "Edit", "Traces", "View", "Process", "Analysis", "Location", "Tools", "Help"],
+            ["File", "Edit", "View", "Process", "Analysis", "Tools", "Help"],
         )
 
         def texts(menu):
@@ -95,13 +95,32 @@ class TestMenusAndTutorial(UsabilityBase):
 
         tb_texts = [a.text().lower() for a in self.win.findChild(QToolBar).actions()]
         self.assertTrue(tb_texts)
+        self.assertNotIn("ml", tb_texts)
         self.assertFalse(any("example" in t or "sample" in t for t in tb_texts))
 
-        # Nested tree structure exists (e.g. Process > Filter > Filter Dialog)
+        # Nested tree structure exists (e.g. Process > Filter, Analysis > Location/Magnitudes, View > Normalization/Panels/Toolbars)
         proc = next(a.menu() for a in self.win.menuBar().actions() if a.text() == "&Process")
         sub_titles = [a.text().replace("&", "") for a in proc.actions() if a.menu()]
         self.assertIn("Filter", sub_titles)
         self.assertIn("Rotate Components", sub_titles)
+
+        ana = next(a.menu() for a in self.win.menuBar().actions() if a.text() == "&Analysis")
+        ana_subs = [a.text().replace("&", "") for a in ana.actions() if a.menu()]
+        self.assertIn("Location", ana_subs)
+        self.assertIn("Magnitudes", ana_subs)
+
+        view = next(a.menu() for a in self.win.menuBar().actions() if a.text() == "&View")
+        view_subs = [a.text().replace("&", "") for a in view.actions() if a.menu()]
+        self.assertIn("Normalization", view_subs)
+        self.assertIn("Panels", view_subs)
+        self.assertIn("Toolbars", view_subs)
+
+        # View -> Normalization submenu updates engine, canvas, and Parameter Box
+        self.win._norm_actions["C"].trigger()
+        self.assertEqual(self.win.engine.norm_mode, "C")
+        self.assertEqual(self.win.main_canvas.norm_mode, "C")
+        self.assertTrue(self.win.param_panel.norm_combo.currentText().startswith("C "))
+        self.win._norm_actions["A"].trigger()
 
     def test_every_action_has_help_text_and_no_duplicate_shortcuts(self) -> None:
         for act, _title, key, _sc in self.win._help_actions:
@@ -866,8 +885,8 @@ class TestAmpersandEscaping(UsabilityBase):
         self.assertIn("Adopt Azimuth && Slowness to Parameter Box", fk_btns)
 
         read_grps = [g.title() for g in read_dlg.findChildren(QGroupBox)]
-        self.assertIn("Station Selection Matrix (GRF Array && GRSN Regional Network)", read_grps)
-        self.assertIn("Stream && Time Window Parameters", read_grps)
+        self.assertIn("Data Source && Stream Options", read_grps)
+        self.assertIn("Station Filter (GRF && GRSN)", read_dlg.sec_stations.toggle_btn.text())
 
         param_grps = [g.title() for g in win.param_panel.findChildren(QGroupBox)]
         self.assertIn("Display Scaling && Time", param_grps)
@@ -875,7 +894,7 @@ class TestAmpersandEscaping(UsabilityBase):
         from PyQt6.QtWidgets import QTabWidget
         tabs_w = evsum_dlg.findChild(QTabWidget)
         self.assertIsNotNone(tabs_w)
-        self.assertEqual(tabs_w.tabText(1), "Epicenter && Station Map (epimap)")
+        self.assertEqual(tabs_w.tabText(1), "Epicenter && Station Map")
 
         # Verify no unescaped single ampersand in any widget of these dialogs/panels
         unescaped_pattern = re.compile(r"(?<!&)&(?!&)")
@@ -1168,6 +1187,25 @@ class TestWorkflowAndSignalSynchronizations(UsabilityBase):
 
         matched = [t for t in win.engine.traces if t.station == first_sta and t.channel3 == first_ch]
         self.assertTrue(matched)
+        self.assertTrue((matched[0].data == first_raw).all())
+        self.assertTrue(all(t.filter_name == "NONE" for t in win.engine.traces))
+
+    def test_unfilter_restores_raw_waveform_and_component_after_envelope(self) -> None:
+        win = self.win
+        first_raw = win.engine.traces[0].data.copy()
+        first_sta = win.engine.traces[0].station
+        first_ch = win.engine.traces[0].channel3
+        first_comp = win.engine.traces[0].comp
+
+        win.engine.apply_filter_to_traces("BUTTER BP 0.015625 0.03125 3")
+        win.action_envelope()
+        self.assertEqual(win.engine.traces[0].comp, "E")
+
+        win.action_unfilter()
+        matched = [t for t in win.engine.traces if t.station == first_sta and t.channel3 == first_ch]
+        self.assertTrue(matched)
+        self.assertEqual(matched[0].comp, first_comp)
+        self.assertNotIn("_orig_comp", matched[0].extra_headers)
         self.assertTrue((matched[0].data == first_raw).all())
         self.assertTrue(all(t.filter_name == "NONE" for t in win.engine.traces))
 

@@ -337,11 +337,10 @@ class TestAdversarialMilestone2(unittest.TestCase):
                 win.tabs.setCurrentIndex(t_idx)
                 app.processEvents()
 
-            # Phase D: Rapid switching through all domain combobox entries
-            for dom_idx in range(win.domain_combo.count()):
-                win.domain_combo.setCurrentIndex(dom_idx)
+            # Phase D: Rapid switching through all diagnostic tabs
+            for tab_idx in range(win.tabs.count()):
+                win.tabs.setCurrentIndex(tab_idx)
                 app.processEvents()
-                # Must map cleanly to a valid tab index (0 <= idx < 6)
                 self.assertTrue(0 <= win.tabs.currentIndex() < 6)
         finally:
             win.close()

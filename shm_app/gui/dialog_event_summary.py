@@ -65,7 +65,7 @@ class EventSummaryDialog(QDialog):
         self.text_edit.setReadOnly(True)
         self.text_edit.setFontFamily("Monospace")
         self.text_edit.setPlainText(format_ev2view_summary(param, picks))
-        tabs.addTab(self.text_edit, "Event Summary (ev2view)")
+        tabs.addTab(self.text_edit, "Event Summary")
 
         # Tab 2: Epicenter & Station Map (epimap plugin)
         map_w = QWidget()
@@ -73,7 +73,7 @@ class EventSummaryDialog(QDialog):
         self.fig = Figure(figsize=(7.5, 4.2), dpi=95, facecolor="#10141d")
         self.canvas = FigureCanvas(self.fig)
         map_l.addWidget(self.canvas)
-        tabs.addTab(map_w, "Epicenter && Station Map (epimap)")
+        tabs.addTab(map_w, "Epicenter && Station Map")
 
         # Tab 3: Travel-Time Curves (ttplot plugin)
         tt_w = QWidget()
@@ -81,7 +81,7 @@ class EventSummaryDialog(QDialog):
         self.fig_tt = Figure(figsize=(7.5, 4.2), dpi=95, facecolor="#10141d")
         self.canvas_tt = FigureCanvas(self.fig_tt)
         tt_l.addWidget(self.canvas_tt)
-        tabs.addTab(tt_w, "Travel-Time Curves (ttplot)")
+        tabs.addTab(tt_w, "Travel-Time Curves")
 
         layout.addWidget(tabs)
 

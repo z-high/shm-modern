@@ -94,19 +94,45 @@ class FilterDialog(QDialog):
         but_form.addRow("Filter Type:", self.but_type)
 
         self.but_f1 = QDoubleSpinBox()
-        self.but_f1.setRange(0.001, 100.0)
-        self.but_f1.setDecimals(3)
+        self.but_f1.setRange(0.0001, 100.0)
+        self.but_f1.setDecimals(6)
+        self.but_f1.setSingleStep(0.01)
         self.but_f1.setValue(0.700)
         self.but_f1.valueChanged.connect(self._on_butter_params_changed)
         but_form.addRow("Low / Corner Freq f1:", self.but_f1)
 
         self.but_f2 = QDoubleSpinBox()
-        self.but_f2.setRange(0.001, 100.0)
-        self.but_f2.setDecimals(3)
+        self.but_f2.setRange(0.0001, 100.0)
+        self.but_f2.setDecimals(6)
+        self.but_f2.setSingleStep(0.05)
         self.but_f2.setValue(2.500)
         self.but_f2.setSuffix(" Hz")
-        self.but_f2.valueChanged.connect(self._update_preview)
+        self.but_f2.valueChanged.connect(self._on_butter_params_changed)
         but_form.addRow("High Corner Freq f2:", self.but_f2)
+
+        per_row = QHBoxLayout()
+        per_row.setContentsMargins(0, 0, 0, 0)
+        per_row.setSpacing(6)
+        self.but_t_short = QDoubleSpinBox()
+        self.but_t_short.setRange(0.01, 10000.0)
+        self.but_t_short.setDecimals(2)
+        self.but_t_short.setSingleStep(1.0)
+        self.but_t_short.setSuffix(" s")
+        self.but_t_short.setValue(1.0 / 2.500)
+        self.but_t_short.valueChanged.connect(self._on_period_params_changed)
+
+        self.but_t_long = QDoubleSpinBox()
+        self.but_t_long.setRange(0.01, 10000.0)
+        self.but_t_long.setDecimals(2)
+        self.but_t_long.setSingleStep(1.0)
+        self.but_t_long.setSuffix(" s")
+        self.but_t_long.setValue(1.0 / 0.700)
+        self.but_t_long.valueChanged.connect(self._on_period_params_changed)
+
+        per_row.addWidget(self.but_t_short)
+        per_row.addWidget(QLabel("–"))
+        per_row.addWidget(self.but_t_long)
+        but_form.addRow("Period Range (T_min – T_max):", per_row)
 
         self.but_order = QSpinBox()
         self.but_order.setRange(1, 16)
@@ -187,6 +213,8 @@ class FilterDialog(QDialog):
         register_tutorial_help(self.but_type, "Butterworth Filter Type", "dlg_filter_butter", "", "Select BP, LP, HP, or BS response")
         register_tutorial_help(self.but_f1, "Lower / Corner Frequency", "dlg_filter_butter", "", "Cutoff frequency f1 in Hz")
         register_tutorial_help(self.but_f2, "Upper Corner Frequency", "dlg_filter_butter", "", "Upper cutoff frequency f2 in Hz")
+        register_tutorial_help(self.but_t_short, "Short Corner Period", "dlg_filter_butter", "", "Shortest period T_min = 1/f2 in seconds")
+        register_tutorial_help(self.but_t_long, "Long Corner Period", "dlg_filter_butter", "", "Longest period T_max = 1/f1 in seconds")
         register_tutorial_help(self.but_order, "Filter Order (Poles)", "dlg_filter_butter", "", "Butterworth pole count / steepness (1..16 via SOS)")
         register_tutorial_help(self.file_search, "Filter Bank Search", "dlg_filter_presets", "", "Filter .FLF / .FLR bank entries by name")
         register_tutorial_help(self.file_list, "Filter Bank (.FLF / .FLR)", "dlg_filter_presets", "", "SHM standard filter files from filter/")
@@ -212,23 +240,74 @@ class FilterDialog(QDialog):
             "zero_phase": self.zero_phase,
         }
 
-    def _update_butter_controls(self) -> None:
-        ft = self.but_type.currentText().split()[0]
-        self.but_f2.setEnabled(ft not in ("LP", "HP"))
-        f1 = max(1e-6, float(self.but_f1.value()))
-        period = 1.0 / f1
+    @staticmethod
+    def _format_period_str(freq_hz: float) -> str:
+        period = 1.0 / max(1e-6, float(freq_hz))
         if period >= 100.0:
-            t_str = f"{period:.0f}"
-        elif period >= 10.0:
-            t_str = f"{period:.1f}"
-        else:
-            t_str = f"{period:.2f}"
+            return f"{period:.0f}"
+        if period >= 10.0:
+            return f"{period:.1f}"
+        return f"{period:.2f}"
+
+    @staticmethod
+    def _format_freq_expr(freq_hz: float) -> str:
+        val = float(freq_hz)
+        if abs(val - round(val, 3)) < 1e-9:
+            return f"{val:.3f}"
+        return f"{val:.6f}".rstrip("0").rstrip(".")
+
+    def _update_butter_controls(self, sync_periods: bool = True) -> None:
+        ft = self.but_type.currentText().split()[0]
+        is_two_corner = ft not in ("LP", "HP")
+        self.but_f2.setEnabled(is_two_corner)
+        self.but_t_short.setEnabled(is_two_corner)
+
+        f1 = max(1e-6, float(self.but_f1.value()))
+        f2 = max(1e-6, float(self.but_f2.value()))
+        t1_str = self._format_period_str(f1)
+        t2_str = self._format_period_str(f2)
+
         self.but_f1.blockSignals(True)
-        self.but_f1.setSuffix(f" Hz (T = {t_str} s)")
+        self.but_f1.setSuffix(f" Hz (T = {t1_str} s)")
         self.but_f1.blockSignals(False)
 
+        self.but_f2.blockSignals(True)
+        self.but_f2.setSuffix(f" Hz (T = {t2_str} s)")
+        self.but_f2.blockSignals(False)
+
+        if sync_periods:
+            self.but_t_long.blockSignals(True)
+            self.but_t_long.setValue(max(self.but_t_long.minimum(), min(self.but_t_long.maximum(), 1.0 / f1)))
+            self.but_t_long.blockSignals(False)
+            self.but_t_short.blockSignals(True)
+            self.but_t_short.setValue(max(self.but_t_short.minimum(), min(self.but_t_short.maximum(), 1.0 / f2)))
+            self.but_t_short.blockSignals(False)
+
     def _on_butter_params_changed(self) -> None:
-        self._update_butter_controls()
+        self._update_butter_controls(sync_periods=True)
+        self._update_preview()
+
+    def _on_period_params_changed(self) -> None:
+        ft = self.but_type.currentText().split()[0]
+        t_long = max(1e-6, float(self.but_t_long.value()))
+        t_short = max(1e-6, float(self.but_t_short.value()))
+        if ft in ("LP", "HP"):
+            f1 = 1.0 / t_long
+            self.but_f1.blockSignals(True)
+            self.but_f1.setValue(max(self.but_f1.minimum(), min(self.but_f1.maximum(), f1)))
+            self.but_f1.blockSignals(False)
+        else:
+            t_hi = max(t_short, t_long)
+            t_lo = min(t_short, t_long)
+            f1 = 1.0 / t_hi
+            f2 = 1.0 / t_lo
+            self.but_f1.blockSignals(True)
+            self.but_f1.setValue(max(self.but_f1.minimum(), min(self.but_f1.maximum(), f1)))
+            self.but_f1.blockSignals(False)
+            self.but_f2.blockSignals(True)
+            self.but_f2.setValue(max(self.but_f2.minimum(), min(self.but_f2.maximum(), f2)))
+            self.but_f2.blockSignals(False)
+        self._update_butter_controls(sync_periods=False)
         self._update_preview()
 
     def _select_sim_and_preview(self, fn: str) -> None:
@@ -279,12 +358,12 @@ class FilterDialog(QDialog):
             return self.sim_combo.currentText()
         if t_idx == 1:
             ft = self.but_type.currentText().split()[0]
-            f1 = self.but_f1.value()
-            f2 = self.but_f2.value()
+            f1 = self._format_freq_expr(self.but_f1.value())
+            f2 = self._format_freq_expr(self.but_f2.value())
             order = self.but_order.value()
             if ft in ("LP", "HP"):
-                return f"BUTTER {ft} {f1:.3f} {order}"
-            return f"BUTTER {ft} {f1:.3f} {f2:.3f} {order}"
+                return f"BUTTER {ft} {f1} {order}"
+            return f"BUTTER {ft} {f1} {f2} {order}"
         item = self.file_list.currentItem()
         if item is not None and not item.isHidden():
             return item.text()
@@ -301,7 +380,11 @@ class FilterDialog(QDialog):
         ax1 = self.fig.add_subplot(121, facecolor="#161b22")
         ax2 = self.fig.add_subplot(122, facecolor="#161b22")
 
-        freqs = np.logspace(-2, math.log10(0.5 / self.dt), 300)
+        f_min_log = -2.0
+        if self.tabs.currentIndex() == 1:
+            f_lo = max(1e-4, float(self.but_f1.value()))
+            f_min_log = min(f_min_log, math.log10(max(1e-4, f_lo / 3.0)))
+        freqs = np.logspace(f_min_log, math.log10(0.5 / self.dt), 300)
         omega = 2.0 * math.pi * freqs
         stages = load_named_filter(expr, dt=self.dt, config=self.config) if expr else []
         resp = np.ones_like(omega, dtype=np.complex128)

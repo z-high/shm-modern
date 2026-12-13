@@ -73,6 +73,7 @@ class SHCommandEngine(_IOCommandsMixin, _ProcessingCommandsMixin, _AnalysisComma
         self.last_surfmag_result: Optional[Dict[str, Any]] = None
         self.last_identify_results: List[Dict[str, Any]] = []
         self.last_stationxml_inventory: Any = None
+        self.ml_formula: str = "richter"
 
     @property
     def current_params(self) -> AnalysisParamSet:

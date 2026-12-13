@@ -37,6 +37,8 @@ class MagnifierCanvas(QWidget):
     pickChanged = pyqtSignal(int, object)  # (trace_idx, PhasePick)
     pickEditStarted = pyqtSignal(int, str)  # (trace_idx, label)
     amplitudeMeasured = pyqtSignal(int, float, float)  # (trace_idx, rel_t_lo, rel_t_hi)
+    mlWindowSelected = pyqtSignal(int, float, float)  # (trace_idx, rel_t_lo, rel_t_hi)
+    mlPickModeChanged = pyqtSignal(bool)
     cursorModeCycled = pyqtSignal(str)  # new cursor lock mode
     cursorOverlayModeChanged = pyqtSignal(str)  # new overlay mode ('STANDARD', 'HILBERT', 'REFERENCE')
 
@@ -71,6 +73,8 @@ class MagnifierCanvas(QWidget):
 
         self._drag_start_rel: Optional[float] = None
         self._drag_cur_rel: Optional[float] = None
+        self.ml_pick_mode: bool = False
+        self._ml_first_rel: Optional[float] = None
         self._hover_x: Optional[float] = None
         self._error_bar_drag: Optional[PhasePick] = None
         self._hover_pick: Optional[PhasePick] = None
@@ -87,6 +91,20 @@ class MagnifierCanvas(QWidget):
     def invalidate_cache(self) -> None:
         self._cache_dirty = True
         self.update()
+
+    def set_ml_pick_mode(self, enabled: bool) -> None:
+        """Enable or disable 2-click Amplitude -> ml window selection mode in Magnifier."""
+        val = bool(enabled)
+        changed = (val != self.ml_pick_mode)
+        self.ml_pick_mode = val
+        self._ml_first_rel = None
+        if val:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.unsetCursor()
+        self.update()
+        if changed:
+            self.mlPickModeChanged.emit(val)
 
     def set_show_pick_error_bars(self, show: bool) -> None:
         val = bool(show)
@@ -478,6 +496,31 @@ class MagnifierCanvas(QWidget):
             painter.setPen(QPen(QColor("#3fb950"), 1.2, Qt.PenStyle.DashLine))
             painter.drawRect(QRectF(x0, r.top(), max(2.0, x1 - x0), r.height()))
 
+        # Draw saved ML window or active 2-click ML preview
+        ml_win = self.trace.extra_headers.get("ml_window")
+        if isinstance(ml_win, (tuple, list)) and len(ml_win) == 2:
+            tr_rel_start = self.trace.start_epoch + self.trace.display_offset - self.ref_epoch
+            w0 = float(ml_win[0]) - self.trace.start_epoch + tr_rel_start
+            w1 = float(ml_win[1]) - self.trace.start_epoch + tr_rel_start
+            mx0 = max(r.left(), min(r.right(), self.time_to_x(min(w0, w1))))
+            mx1 = max(r.left(), min(r.right(), self.time_to_x(max(w0, w1))))
+            if mx1 > mx0 + 1.0:
+                painter.fillRect(QRectF(mx0, r.top(), mx1 - mx0, r.height()), QColor(63, 185, 80, 35))
+                painter.setPen(QPen(QColor("#3fb950"), 1.2, Qt.PenStyle.DashLine))
+                painter.drawRect(QRectF(mx0, r.top(), mx1 - mx0, r.height()))
+
+        if self.ml_pick_mode and self._ml_first_rel is not None:
+            mx1 = self.time_to_x(self._ml_first_rel)
+            mx2 = self._hover_x if (self._hover_x is not None and r.left() <= self._hover_x <= r.right()) else mx1
+            xa = max(r.left(), min(r.right(), min(mx1, mx2)))
+            xb = max(r.left(), min(r.right(), max(mx1, mx2)))
+            if xb - xa > 1.0:
+                painter.fillRect(QRectF(xa, r.top(), xb - xa, r.height()), QColor(63, 185, 80, 65))
+            painter.setPen(QPen(QColor("#3fb950"), 1.8))
+            painter.drawLine(QPointF(mx1, r.top()), QPointF(mx1, r.bottom()))
+            painter.setPen(QColor("#56d364"))
+            painter.drawText(QPointF(mx1 + 4, r.top() + 14), "ml start")
+
         # Highlight hovered pick or live-drag preview
         if self._pick_drag is not None and self._pick_drag_epoch is not None:
             px = self.time_to_x(self._pick_drag_epoch + self.trace.display_offset - self.ref_epoch)
@@ -628,6 +671,20 @@ class MagnifierCanvas(QWidget):
         self._hover_x = pos.x()
         rel_t = self.x_to_time(pos.x())
         if event.button() == Qt.MouseButton.LeftButton:
+            if self.ml_pick_mode:
+                if self._ml_first_rel is None:
+                    self._ml_first_rel = rel_t
+                    self.update()
+                    return
+                first_rel = self._ml_first_rel
+                self._ml_first_rel = None
+                tr_rel_start = self.trace.start_epoch + self.trace.display_offset - self.ref_epoch
+                lo = min(first_rel, rel_t) - tr_rel_start
+                hi = max(first_rel, rel_t) - tr_rel_start
+                if hi - lo > self.trace.delta:
+                    self.mlWindowSelected.emit(self.trace_idx, lo, hi)
+                self.update()
+                return
             if self.show_pick_error_bars:
                 eb_hit = self.pick_error_bar_at(pos)
                 if eb_hit is not None:
@@ -654,6 +711,10 @@ class MagnifierCanvas(QWidget):
             self.cursorModeCycled.emit(nxt)
             self.invalidate_cache()
         elif event.button() == Qt.MouseButton.RightButton:
+            if self.ml_pick_mode and self._ml_first_rel is not None:
+                self._ml_first_rel = None
+                self.update()
+                return
             self._drag_start_rel = rel_t
             self._drag_cur_rel = rel_t
             self.update()
@@ -673,6 +734,14 @@ class MagnifierCanvas(QWidget):
         super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape and self.ml_pick_mode:
+            if self._ml_first_rel is not None:
+                self._ml_first_rel = None
+                self.update()
+            else:
+                self.set_ml_pick_mode(False)
+            event.accept()
+            return
         if event.key() == Qt.Key.Key_Space and self.trace is not None:
             r = self.plot_rect()
             if self._hover_x is not None and r.left() <= self._hover_x <= r.right():

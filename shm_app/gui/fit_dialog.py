@@ -143,30 +143,27 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         header_layout.setContentsMargins(8, 4, 8, 4)
         header_layout.setSpacing(8)
 
-        # Domain combo
-        self.domain_combo = QComboBox()
-        self.domain_combo.setStyleSheet(
-            "QComboBox { background-color: #21262d; color: #e6edf3; border: 1px solid #30363d; "
-            "border-radius: 4px; padding: 3px 8px; font-weight: bold; }"
+        # Active domain badge (tabs below select the diagnostic view)
+        self._domain_titles: Dict[FitType, str] = {
+            FitType.HYPOCENTER_GEIGER: "Hypocenter & Travel Times (Geiger)",
+            FitType.ORIGIN_TIME: "Origin Time Reduction",
+            FitType.PLANE_WAVE: "Array Plane-Wave Fit",
+            FitType.FK_SEMBLANCE: "Array FK & Semblance",
+            FitType.SP_DIFF_DEPTH: "S-P Diff Time & Depth Phases",
+            FitType.TTFIT_SIMPLEX: "TTFit Multi-Phase Simplex",
+            FitType.BRUNE_SPECTRUM: "Spectral Source Parameters (Brune)",
+            FitType.POLARIZATION_3C: "3C Particle Motion & Polarization",
+            FitType.RESTITUTION_FIT: "Instrument Restitution & Pole-Zero",
+            FitType.RECEIVER_FUNC: "Receiver Function Deconvolution",
+            FitType.SURFACE_DISPERSION: "Surface Wave Dispersion",
+            FitType.FOCAL_MECHANISM: "Focal Mechanism (Beachball)",
+        }
+        self.lbl_active_domain = QLabel("No Active Fit")
+        self.lbl_active_domain.setStyleSheet(
+            "background-color: #161b22; color: #e6edf3; border: 1px solid #30363d; "
+            "border-radius: 4px; padding: 4px 10px; font-weight: bold;"
         )
-        self.domain_map = [
-            (FitType.HYPOCENTER_GEIGER, "1. Hypocenter & Travel Times (Geiger)"),
-            (FitType.ORIGIN_TIME, "2. Origin Time Reduction"),
-            (FitType.PLANE_WAVE, "3. Array Plane-Wave Fit"),
-            (FitType.FK_SEMBLANCE, "4. Array FK & Semblance"),
-            (FitType.SP_DIFF_DEPTH, "5. S-P Diff Time & Depth Phases"),
-            (FitType.TTFIT_SIMPLEX, "6. TTFit Multi-Phase Simplex"),
-            (FitType.BRUNE_SPECTRUM, "7. Spectral Source Parameters (Brune)"),
-            (FitType.POLARIZATION_3C, "8. 3C Particle Motion & Polarization"),
-            (FitType.RESTITUTION_FIT, "9. Instrument Restitution & Pole-Zero"),
-            (FitType.RECEIVER_FUNC, "10. Receiver Function Deconvolution"),
-            (FitType.SURFACE_DISPERSION, "11. Surface Wave Dispersion"),
-            (FitType.FOCAL_MECHANISM, "12. Focal Mechanism (First-Motion Beachball)"),
-        ]
-        for ftype, title in self.domain_map:
-            self.domain_combo.addItem(title, ftype)
-        self.domain_combo.currentIndexChanged.connect(self._on_domain_changed)
-        header_layout.addWidget(self.domain_combo)
+        header_layout.addWidget(self.lbl_active_domain)
 
         # Status badge
         self.lbl_status_badge = QLabel("IDLE")
@@ -224,27 +221,27 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
 
         self.btn_deactivate_outliers = QPushButton("Deactivate Outliers (> 3σ)")
         self.btn_deactivate_outliers.setStyleSheet(
-            "QPushButton { background-color: #21262d; color: #f85149; border: 1px solid #f85149; "
+            "QPushButton { background-color: #3a1d20; color: #ff7b72; border: 1px solid #f85149; "
             "border-radius: 4px; padding: 4px 10px; font-weight: bold; } "
-            "QPushButton:hover { background-color: #f85149; color: #ffffff; }"
+            "QPushButton:hover { background-color: #5a252a; color: #ffffff; }"
         )
         self.btn_deactivate_outliers.clicked.connect(self._on_deactivate_outliers)
         tb_layout.addWidget(self.btn_deactivate_outliers)
 
         self.btn_recompute = QPushButton("Recompute Inversion")
         self.btn_recompute.setStyleSheet(
-            "QPushButton { background-color: #1f6feb; color: #ffffff; border: 1px solid #388bfd; "
+            "QPushButton { background-color: #1c2d42; color: #e6edf3; border: 1px solid #388bfd; "
             "border-radius: 4px; padding: 4px 12px; font-weight: bold; } "
-            "QPushButton:hover { background-color: #388bfd; }"
+            "QPushButton:hover { background-color: #264060; }"
         )
         self.btn_recompute.clicked.connect(self._on_recompute_clicked)
         tb_layout.addWidget(self.btn_recompute)
 
         self.btn_adopt = QPushButton("Adopt to Parameter Box")
         self.btn_adopt.setStyleSheet(
-            "QPushButton { background-color: #238636; color: #ffffff; border: 1px solid #2ea043; "
+            "QPushButton { background-color: #1b4d2e; color: #e6ffed; border: 1px solid #3fb950; "
             "border-radius: 4px; padding: 4px 12px; font-weight: bold; } "
-            "QPushButton:hover { background-color: #2ea043; }"
+            "QPushButton:hover { background-color: #23633c; }"
             "QPushButton:disabled { background-color: #161b22; color: #484f58; border-color: #21262d; }"
         )
         self.btn_adopt.clicked.connect(self._on_adopt_clicked)
@@ -254,16 +251,16 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
 
         self.btn_export_csv = QPushButton("Export Residuals (CSV)")
         self.btn_export_csv.setStyleSheet(
-            "QPushButton { background-color: #21262d; color: #8b949e; border: 1px solid #30363d; "
-            "border-radius: 4px; padding: 4px 10px; } QPushButton:hover { color: #e6edf3; }"
+            "QPushButton { background-color: #21262d; color: #e6edf3; border: 1px solid #30363d; "
+            "border-radius: 4px; padding: 4px 10px; } QPushButton:hover { border-color: #58a6ff; }"
         )
         self.btn_export_csv.clicked.connect(self._on_export_csv)
         tb_layout.addWidget(self.btn_export_csv)
 
         self.btn_export_png = QPushButton("Export Plot (PNG)")
         self.btn_export_png.setStyleSheet(
-            "QPushButton { background-color: #21262d; color: #8b949e; border: 1px solid #30363d; "
-            "border-radius: 4px; padding: 4px 10px; } QPushButton:hover { color: #e6edf3; }"
+            "QPushButton { background-color: #21262d; color: #e6edf3; border: 1px solid #30363d; "
+            "border-radius: 4px; padding: 4px 10px; } QPushButton:hover { border-color: #58a6ff; }"
         )
         self.btn_export_png.clicked.connect(self._on_export_png)
         tb_layout.addWidget(self.btn_export_png)
@@ -271,7 +268,6 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         main_layout.addWidget(toolbar_frame)
 
         # Register Tutorial Mode tooltips
-        register_tutorial_help(self.domain_combo, "Fit Domain", "fit_domain", "", "Select seismological fit domain")
         register_tutorial_help(self.tabs, "Diagnostic Tabs", "fit_tabs", "", "Switch between diagnostic views")
         register_tutorial_help(self.table_residuals, "Observation Residuals Table", "fit_residuals_table", "", "Toggle active stations, edit weights (>= 0), or double-click to zoom")
         register_tutorial_help(self.chk_auto_refit, "Auto-Refit", "fit_auto_refit", "", "Automatically recompute inversion on table edit")
@@ -300,6 +296,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
             self.kpi_status.set_value("Idle", "#e6edf3")
             self.kpi_cond.set_value("--", "#e6edf3")
             self.lbl_status_badge.setText("IDLE")
+            self.lbl_active_domain.setText("No Active Fit")
             self.lbl_status_badge.setStyleSheet(
                 "background-color: #21262d; color: #8b949e; border: 1px solid #30363d; "
                 "border-radius: 4px; padding: 4px 10px; font-weight: bold; font-size: 11px;"
@@ -321,7 +318,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
                 (self.fig_spec, self.canvas_spec, "No Spectral Fit Curves Available"),
                 (self.fig_misfit, self.canvas_misfit, "No 2D Spectral Misfit Contour Available"),
                 (self.fig_pol, self.canvas_pol, "No 3C Polarization Hodogram Data Available"),
-                (self.fig_beachball, self.canvas_beachball, "No Focal Mechanism Beachball\nRun First-Motion Solver (M-25)"),
+                (self.fig_beachball, self.canvas_beachball, "No Focal Mechanism Beachball\nRun First-Motion Solver"),
                 (self.fig_rest, self.canvas_rest, "No Transfer Function / Dispersion Data Available"),
                 (self.fig_rf, self.canvas_rf, "No Deconvolution / SNR / Receiver Function Data Available"),
             ):
@@ -367,7 +364,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout.setSpacing(6)
 
         # Left Column: Parameter Uncertainties and Stats
-        left_box = QGroupBox("Inverted Model Parameters & Uncertainties")
+        left_box = QGroupBox("Inverted Model Parameters && Uncertainties")
         left_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
         left_layout = QVBoxLayout(left_box)
 
@@ -394,7 +391,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         right_layout.addWidget(self.canvas_corr)
 
         layout.addWidget(right_box, 1)
-        self.tabs.addTab(tab, "Global Overview")
+        self.tabs.addTab(tab, "Overview")
 
     # ------------------------------------------------------------------
     # Tab 2: Travel Time & Geiger Inversion
@@ -416,7 +413,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         top_layout.setSpacing(6)
 
         # Canvas 1: Residual Scatter vs Distance & Azimuth
-        scatter_box = QGroupBox("Arrival Residuals vs Distance & Azimuth")
+        scatter_box = QGroupBox("Arrival Residuals vs Distance && Azimuth")
         scatter_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
         scatter_layout = QVBoxLayout(scatter_box)
         self.fig_scatter = Figure(figsize=(5, 3), facecolor="#0d1117")
@@ -474,7 +471,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         splitter.setSizes([200, 180])
 
         v_layout.addWidget(splitter)
-        self.tabs.addTab(tab, "Travel Time & Geiger Residuals")
+        self.tabs.addTab(tab, "Travel Time")
 
     # ------------------------------------------------------------------
     # Tab 3: Array & FK Analysis
@@ -485,7 +482,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout = QHBoxLayout(tab)
         layout.setContentsMargins(6, 6, 6, 6)
 
-        left_box = QGroupBox("2D Slowness Grid & Array Response Function (ARF)")
+        left_box = QGroupBox("2D Slowness Grid && Array Response Function (ARF)")
         left_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
         l_layout = QVBoxLayout(left_box)
         self.fig_fk = Figure(figsize=(4, 3), facecolor="#0d1117")
@@ -493,7 +490,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         l_layout.addWidget(self.canvas_fk)
         layout.addWidget(left_box, 1)
 
-        right_box = QGroupBox("Channel Beam Residuals r_m(t) & Coherence CC")
+        right_box = QGroupBox("Channel Beam Residuals r_m(t) && Coherence CC")
         right_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
         r_layout = QVBoxLayout(right_box)
         self.fig_beam_res = Figure(figsize=(4, 3), facecolor="#0d1117")
@@ -501,7 +498,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         r_layout.addWidget(self.canvas_beam_res)
         layout.addWidget(right_box, 1)
 
-        self.tabs.addTab(tab, "Array Beamforming & FK Analysis")
+        self.tabs.addTab(tab, "Array && FK")
 
     # ------------------------------------------------------------------
     # Tab 4: Spectral Source Parameters (Brune/Boatwright)
@@ -512,7 +509,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout = QHBoxLayout(tab)
         layout.setContentsMargins(6, 6, 6, 6)
 
-        left_box = QGroupBox("Displacement Spectrum & Brune omega^-2 Fit")
+        left_box = QGroupBox("Displacement Spectrum && Brune ω⁻² Fit")
         left_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
         l_layout = QVBoxLayout(left_box)
         self.fig_spec = Figure(figsize=(4, 3), facecolor="#0d1117")
@@ -520,7 +517,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         l_layout.addWidget(self.canvas_spec)
         layout.addWidget(left_box, 1)
 
-        right_box = QGroupBox("2D Misfit Surface & Source Parameters")
+        right_box = QGroupBox("2D Misfit Surface && Source Parameters")
         right_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
         r_layout = QVBoxLayout(right_box)
         self.fig_misfit = Figure(figsize=(4, 3), facecolor="#0d1117")
@@ -532,7 +529,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         r_layout.addWidget(self.lbl_source_params)
 
         layout.addWidget(right_box, 1)
-        self.tabs.addTab(tab, "Spectral Source Parameters")
+        self.tabs.addTab(tab, "Spectrum")
 
     # ------------------------------------------------------------------
     # Tab 5: 3C Particle Motion & Polarization
@@ -551,7 +548,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         l_layout.addWidget(self.canvas_pol)
         layout.addWidget(left_box, 3)
 
-        right_box = QGroupBox("Polarization Metrics, Confidence Cones & Beachball (M-25)")
+        right_box = QGroupBox("Polarization Metrics, Confidence Cones && Beachball")
         right_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
         r_layout = QVBoxLayout(right_box)
         self.lbl_pol_metrics = QLabel(
@@ -571,7 +568,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         r_layout.addWidget(self.lbl_fm_summary)
 
         layout.addWidget(right_box, 2)
-        self.tabs.addTab(tab, "3C Particle Motion & Polarization")
+        self.tabs.addTab(tab, "Polarization && FM")
 
     # ------------------------------------------------------------------
     # Tab 6: Instrument Restitution & Deconvolution
@@ -582,7 +579,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout = QHBoxLayout(tab)
         layout.setContentsMargins(6, 6, 6, 6)
 
-        left_box = QGroupBox("Instrument Transfer Function |H(f)| & Dispersion")
+        left_box = QGroupBox("Instrument Transfer Function |H(f)| && Dispersion")
         left_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
         l_layout = QVBoxLayout(left_box)
         self.fig_rest = Figure(figsize=(4, 3), facecolor="#0d1117")
@@ -590,7 +587,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         l_layout.addWidget(self.canvas_rest)
         layout.addWidget(left_box, 1)
 
-        right_box = QGroupBox("Deconvolution, SNR & Receiver Function Fit")
+        right_box = QGroupBox("Deconvolution, SNR && Receiver Function Fit")
         right_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
         r_layout = QVBoxLayout(right_box)
         self.fig_rf = Figure(figsize=(4, 3), facecolor="#0d1117")
@@ -602,7 +599,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         r_layout.addWidget(self.lbl_rest_info)
 
         layout.addWidget(right_box, 1)
-        self.tabs.addTab(tab, "Restitution & Deconvolution")
+        self.tabs.addTab(tab, "Restitution")
 
     # ------------------------------------------------------------------
     # Data Population & Rendering
@@ -616,13 +613,10 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         """Populate all diagnostic widgets, KPI cards, tables, and canvases with inversion result."""
         self.current_result = result
 
-        # Switch domain combo and tab
+        # Update active domain label and tab
         self._block_table_signals = True
         try:
-            for idx in range(self.domain_combo.count()):
-                if self.domain_combo.itemData(idx) == result.fit_type:
-                    self.domain_combo.setCurrentIndex(idx)
-                    break
+            self.lbl_active_domain.setText(self._domain_titles.get(result.fit_type, result.fit_type.name))
 
             # Map FitType to tab index
             tab_map = {
@@ -743,25 +737,6 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
     # ------------------------------------------------------------------
     # User Interactions & Reactive Loop
     # ------------------------------------------------------------------
-
-    def _on_domain_changed(self, index: int) -> None:
-        selected_type = self.domain_combo.itemData(index)
-        tab_map = {
-            FitType.HYPOCENTER_GEIGER: 1,
-            FitType.ORIGIN_TIME: 1,
-            FitType.PLANE_WAVE: 2,
-            FitType.FK_SEMBLANCE: 2,
-            FitType.SP_DIFF_DEPTH: 1,
-            FitType.TTFIT_SIMPLEX: 1,
-            FitType.BRUNE_SPECTRUM: 3,
-            FitType.POLARIZATION_3C: 4,
-            FitType.RESTITUTION_FIT: 5,
-            FitType.RECEIVER_FUNC: 5,
-            FitType.SURFACE_DISPERSION: 5,
-            FitType.FOCAL_MECHANISM: 4,
-        }
-        target_tab = tab_map.get(selected_type, 0)
-        self.tabs.setCurrentIndex(target_tab)
 
     def _on_table_row_clicked(self, row: int, col: int) -> None:
         if self.current_result and row < len(self.current_result.residuals):
