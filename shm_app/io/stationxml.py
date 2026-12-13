@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import datetime
+import io
 import math
 import os
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 import xml.etree.ElementTree as ET
 
 import numpy as np
+from obspy import read_inventory
+from obspy.core.inventory.response import (
+    CoefficientsTypeResponseStage,
+    FIRResponseStage,
+    PolesZerosResponseStage,
+)
+from scipy import signal
 
 
 def _local_tag(tag: str) -> str:
@@ -32,43 +40,12 @@ def _find_child(elem: ET.Element, name: str) -> Optional[ET.Element]:
     return None
 
 
-def _findall_children(elem: ET.Element, name: str) -> List[ET.Element]:
-    """Return all direct children matching local tag name."""
-    out = [child for child in elem if _local_tag(child.tag) == name]
-    if not out:
-        low = name.lower()
-        out = [child for child in elem if _local_tag(child.tag).lower() == low]
-    return out
-
-
 def _child_text(elem: ET.Element, name: str, default: str = "") -> str:
     """Return stripped text of first matching direct child, or default."""
     child = _find_child(elem, name)
     if child is not None and child.text is not None:
         return child.text.strip()
     return default
-
-
-def _child_float(elem: ET.Element, name: str, default: float = 0.0) -> float:
-    """Return float value of first matching direct child, or default."""
-    txt = _child_text(elem, name, "")
-    if not txt:
-        return default
-    try:
-        return float(txt)
-    except ValueError:
-        return default
-
-
-def _child_int(elem: ET.Element, name: str, default: int = 0) -> int:
-    """Return int value of first matching direct child, or default."""
-    txt = _child_text(elem, name, "")
-    if not txt:
-        return default
-    try:
-        return int(float(txt))
-    except ValueError:
-        return default
 
 
 def parse_iso_epoch(timestr: Optional[str]) -> Optional[float]:
@@ -188,6 +165,7 @@ class StationXMLChannel:
     instrument_sensitivity: Optional[StationXMLSensitivity] = None
     poles_zeros: Optional[StationXMLPolesZeros] = None
     stages: List[StationXMLResponseStage] = field(default_factory=list)
+    obspy_response: Optional[Any] = field(default=None, repr=False, compare=False)
 
     @property
     def stream_name(self) -> str:
@@ -239,6 +217,7 @@ class StationXMLInventory:
     created: str = ""
     stations: List[StationXMLStation] = field(default_factory=list)
     channels: List[StationXMLChannel] = field(default_factory=list)
+    obspy_inventory: Optional[Any] = field(default=None, repr=False, compare=False)
 
     def get_channel(
         self,
@@ -306,182 +285,119 @@ def _norm_loc(loc: str) -> str:
     return s.upper()
 
 
-def _parse_units(elem: Optional[ET.Element]) -> Tuple[str, str]:
-    if elem is None:
-        return "", ""
-    return _child_text(elem, "Name", ""), _child_text(elem, "Description", "")
-
-
-def _parse_complex_list(parent: ET.Element, tag_name: str) -> List[complex]:
-    items = _findall_children(parent, tag_name)
-    # Sort by optional 'number' attribute if present to preserve SEED ordering
-    def _sort_key(el: ET.Element) -> Tuple[int, int]:
-        num_str = el.attrib.get("number", "")
-        if num_str:
-            try:
-                return (0, int(num_str))
-            except ValueError:
-                pass
-        return (1, 0)
-
-    items_sorted = sorted(items, key=_sort_key)
-    out: List[complex] = []
-    for item in items_sorted:
-        re_val = _child_float(item, "Real", 0.0)
-        im_val = _child_float(item, "Imaginary", 0.0)
-        out.append(complex(re_val, im_val))
-    return out
-
-
-def _parse_poles_zeros(elem: ET.Element) -> StationXMLPolesZeros:
-    in_u, _ = _parse_units(_find_child(elem, "InputUnits"))
-    out_u, _ = _parse_units(_find_child(elem, "OutputUnits"))
-    pz_type = _child_text(elem, "PzTransferFunctionType", "LAPLACE (RADIANS/SECOND)")
-    norm_factor = _child_float(elem, "NormalizationFactor", 1.0)
-    norm_freq = _child_float(elem, "NormalizationFrequency", 1.0)
-    zeros = _parse_complex_list(elem, "Zero")
-    poles = _parse_complex_list(elem, "Pole")
-    return StationXMLPolesZeros(
-        pz_transfer_function_type=pz_type,
-        normalization_factor=norm_factor,
-        normalization_frequency=norm_freq,
-        zeros=zeros,
-        poles=poles,
-        input_units=in_u,
-        output_units=out_u,
-        resource_id=elem.attrib.get("resourceId", ""),
-    )
-
-
-def _parse_coefficients(elem: ET.Element) -> StationXMLCoefficients:
-    in_u, _ = _parse_units(_find_child(elem, "InputUnits"))
-    out_u, _ = _parse_units(_find_child(elem, "OutputUnits"))
-    cf_type = _child_text(elem, "CfTransferFunctionType", "DIGITAL")
-    num: List[float] = []
-    for node in _findall_children(elem, "Numerator"):
-        if node.text is not None and node.text.strip():
-            try:
-                num.append(float(node.text.strip()))
-            except ValueError:
-                pass
-    den: List[float] = []
-    for node in _findall_children(elem, "Denominator"):
-        if node.text is not None and node.text.strip():
-            try:
-                den.append(float(node.text.strip()))
-            except ValueError:
-                pass
-    return StationXMLCoefficients(
-        cf_transfer_function_type=cf_type,
-        numerator=num,
-        denominator=den,
-        input_units=in_u,
-        output_units=out_u,
-    )
-
-
-def _parse_response_stage(elem: ET.Element) -> StationXMLResponseStage:
-    num_attr = elem.attrib.get("number", "1")
+def _normalize_stationxml_for_obspy(xml_text: str) -> bytes:
+    """Validate root element and inject default FDSNStationXML 1.1 namespace if omitted."""
     try:
-        stage_num = int(num_attr)
-    except ValueError:
-        stage_num = 1
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"Invalid StationXML content: {exc}") from exc
+    if _local_tag(root.tag) != "FDSNStationXML":
+        raise ValueError(f"Expected root element FDSNStationXML, got {_local_tag(root.tag)!r}")
 
-    pz_el = _find_child(elem, "PolesZeros")
-    pz = _parse_poles_zeros(pz_el) if pz_el is not None else None
+    # ObsPy read_inventory drops <Channel> elements missing Latitude/Longitude/Elevation/Depth.
+    # Fill any omitted coordinates from the parent <Station> (or 0.0) on an XML copy before ObsPy parses it.
+    ns_uri = root.tag[1:].split("}", 1)[0] if root.tag.startswith("{") else ""
+    def _q(tag: str) -> str:
+        return f"{{{ns_uri}}}{tag}" if ns_uri else tag
 
-    cf_el = _find_child(elem, "Coefficients")
-    cf = _parse_coefficients(cf_el) if cf_el is not None else None
+    modified = False
+    for req_tag, req_val in (("Source", "SHM"), ("Created", "2020-01-01T00:00:00Z")):
+        if _find_child(root, req_tag) is None:
+            el = ET.Element(_q(req_tag))
+            el.text = req_val
+            root.insert(0, el)
+            modified = True
 
-    sg_el = _find_child(elem, "StageGain")
-    sg: Optional[StationXMLStageGain] = None
-    if sg_el is not None:
-        sg = StationXMLStageGain(
-            value=_child_float(sg_el, "Value", 1.0),
-            frequency=_child_float(sg_el, "Frequency", 1.0),
+    for net_el in root:
+        if _local_tag(net_el.tag) != "Network":
+            continue
+        for sta_el in net_el:
+            if _local_tag(sta_el.tag) != "Station":
+                continue
+            for tag_name, default_val in (
+                ("Latitude", "0.0"),
+                ("Longitude", "0.0"),
+                ("Elevation", "0.0"),
+            ):
+                if _find_child(sta_el, tag_name) is None:
+                    el = ET.Element(_q(tag_name))
+                    el.text = default_val
+                    sta_el.insert(0, el)
+                    modified = True
+            if _find_child(sta_el, "Site") is None:
+                site_el = ET.Element(_q("Site"))
+                name_el = ET.Element(_q("Name"))
+                name_el.text = sta_el.attrib.get("code", "STAT")
+                site_el.append(name_el)
+                sta_el.insert(0, site_el)
+                modified = True
+            sta_lat = _child_text(sta_el, "Latitude", "0.0")
+            sta_lon = _child_text(sta_el, "Longitude", "0.0")
+            sta_elv = _child_text(sta_el, "Elevation", "0.0")
+            for cha_el in sta_el:
+                if _local_tag(cha_el.tag) != "Channel":
+                    continue
+                for tag_name, default_val in (
+                    ("Latitude", sta_lat),
+                    ("Longitude", sta_lon),
+                    ("Elevation", sta_elv),
+                    ("Depth", "0.0"),
+                ):
+                    if _find_child(cha_el, tag_name) is None:
+                        el = ET.Element(_q(tag_name))
+                        el.text = default_val
+                        cha_el.insert(0, el)
+                        modified = True
+
+    text = ET.tostring(root, encoding="unicode") if modified else xml_text
+    if "http://www.fdsn.org/xml/station/1.1" in text[:500]:
+        text = text.replace("http://www.fdsn.org/xml/station/1.1", "http://www.fdsn.org/xml/station/1")
+    elif "xmlns=" not in text[:500]:
+        text = re.sub(
+            r"<FDSNStationXML\b",
+            '<FDSNStationXML xmlns="http://www.fdsn.org/xml/station/1"',
+            text,
+            count=1,
         )
-
-    dec_el = _find_child(elem, "Decimation")
-    dec_sr: Optional[float] = None
-    dec_factor = 1
-    dec_offset = 0
-    dec_delay = 0.0
-    dec_corr = 0.0
-    if dec_el is not None:
-        sr_txt = _child_text(dec_el, "InputSampleRate", "")
-        if sr_txt:
-            try:
-                dec_sr = float(sr_txt)
-            except ValueError:
-                dec_sr = None
-        dec_factor = _child_int(dec_el, "Factor", 1)
-        dec_offset = _child_int(dec_el, "Offset", 0)
-        dec_delay = _child_float(dec_el, "Delay", 0.0)
-        dec_corr = _child_float(dec_el, "Correction", 0.0)
-
-    in_u = pz.input_units if pz is not None else (cf.input_units if cf is not None else "")
-    out_u = pz.output_units if pz is not None else (cf.output_units if cf is not None else "")
-
-    return StationXMLResponseStage(
-        number=stage_num,
-        poles_zeros=pz,
-        coefficients=cf,
-        stage_gain=sg,
-        decimation_input_sample_rate=dec_sr,
-        decimation_factor=dec_factor,
-        decimation_offset=dec_offset,
-        decimation_delay=dec_delay,
-        decimation_correction=dec_corr,
-        input_units=in_u,
-        output_units=out_u,
-    )
-
-
-def _extract_dates(elem: ET.Element) -> Tuple[str, str]:
-    start_date = elem.attrib.get("startDate", "") or _child_text(elem, "StartDate", "")
-    end_date = elem.attrib.get("endDate", "") or _child_text(elem, "EndDate", "")
-    return start_date.strip(), end_date.strip()
+    return text.encode("utf-8")
 
 
 def parse_stationxml(xml_or_path: str) -> StationXMLInventory:
-    """Parse an FDSN StationXML 1.x document (string or filepath) into StationXMLInventory."""
+    """Parse an FDSN StationXML 1.x document (string or filepath) via ``obspy.read_inventory``."""
     if not xml_or_path or not isinstance(xml_or_path, str):
         raise ValueError("StationXML input must be a non-empty XML string or file path")
 
     stripped = xml_or_path.lstrip()
     if stripped.startswith("<"):
-        try:
-            root = ET.fromstring(xml_or_path)
-        except ET.ParseError as exc:
-            raise ValueError(f"Invalid StationXML content: {exc}") from exc
+        xml_bytes = _normalize_stationxml_for_obspy(xml_or_path)
     else:
         if not os.path.isfile(xml_or_path):
             raise FileNotFoundError(f"StationXML file not found: {xml_or_path}")
-        try:
-            tree = ET.parse(xml_or_path)
-            root = tree.getroot()
-        except ET.ParseError as exc:
-            raise ValueError(f"Invalid StationXML file {xml_or_path}: {exc}") from exc
+        with open(xml_or_path, "r", encoding="utf-8", errors="ignore") as fh:
+            xml_bytes = _normalize_stationxml_for_obspy(fh.read())
 
-    if _local_tag(root.tag) != "FDSNStationXML":
-        raise ValueError(f"Expected root element FDSNStationXML, got {_local_tag(root.tag)!r}")
+    try:
+        obs_inv = read_inventory(io.BytesIO(xml_bytes), format="STATIONXML")
+    except Exception as exc:
+        raise ValueError(f"Invalid StationXML content: {exc}") from exc
 
     inv = StationXMLInventory(
-        source=_child_text(root, "Source", ""),
-        sender=_child_text(root, "Sender", ""),
-        created=_child_text(root, "Created", ""),
+        source=str(obs_inv.source or ""),
+        sender=str(obs_inv.sender or ""),
+        created=obs_inv.created.isoformat() if obs_inv.created is not None else "",
+        obspy_inventory=obs_inv,
     )
 
-    for net_el in _findall_children(root, "Network"):
-        net_code = net_el.attrib.get("code", "").strip().upper()
-        for sta_el in _findall_children(net_el, "Station"):
-            sta_code = sta_el.attrib.get("code", "").strip().upper()
-            site_el = _find_child(sta_el, "Site")
-            sta_name = _child_text(site_el, "Name", sta_code) if site_el is not None else sta_code
-            sta_lat = _child_float(sta_el, "Latitude", 0.0)
-            sta_lon = _child_float(sta_el, "Longitude", 0.0)
-            sta_elev = _child_float(sta_el, "Elevation", 0.0)
-            sta_sdate, sta_edate = _extract_dates(sta_el)
+    for net in obs_inv.networks:
+        net_code = (net.code or "").strip().upper()
+        for sta in net.stations:
+            sta_code = (sta.code or "").strip().upper()
+            sta_name = (sta.site.name if sta.site and sta.site.name else sta_code)
+            sta_lat = float(sta.latitude) if sta.latitude is not None else 0.0
+            sta_lon = float(sta.longitude) if sta.longitude is not None else 0.0
+            sta_elev = float(sta.elevation) if sta.elevation is not None else 0.0
+            sta_sdate = sta.start_date.isoformat() if sta.start_date is not None else ""
+            sta_edate = sta.end_date.isoformat() if sta.end_date is not None else ""
 
             sta_obj = StationXMLStation(
                 network=net_code,
@@ -492,76 +408,115 @@ def parse_stationxml(xml_or_path: str) -> StationXMLInventory:
                 elevation=sta_elev,
                 start_date=sta_sdate,
                 end_date=sta_edate,
-                start_epoch=parse_iso_epoch(sta_sdate),
-                end_epoch=parse_iso_epoch(sta_edate),
+                start_epoch=float(sta.start_date.timestamp) if sta.start_date is not None else None,
+                end_epoch=float(sta.end_date.timestamp) if sta.end_date is not None else None,
             )
 
-            for cha_el in _findall_children(sta_el, "Channel"):
-                cha_code = cha_el.attrib.get("code", "").strip().upper()
-                loc_code = cha_el.attrib.get("locationCode", "").strip()
-                cha_sdate, cha_edate = _extract_dates(cha_el)
-                if not cha_sdate:
-                    cha_sdate = sta_sdate
-                if not cha_edate:
-                    cha_edate = sta_edate
+            for cha in sta.channels:
+                cha_code = (cha.code or "").strip().upper()
+                loc_code = (cha.location_code or "").strip()
+                cha_sdate = cha.start_date.isoformat() if cha.start_date is not None else sta_sdate
+                cha_edate = cha.end_date.isoformat() if cha.end_date is not None else sta_edate
+                cha_sep = float(cha.start_date.timestamp) if cha.start_date is not None else sta_obj.start_epoch
+                cha_eep = float(cha.end_date.timestamp) if cha.end_date is not None else sta_obj.end_epoch
 
-                sensor_el = _find_child(cha_el, "Sensor")
                 sensor_desc = ""
-                if sensor_el is not None:
-                    sensor_desc = (
-                        _child_text(sensor_el, "Type", "")
-                        or _child_text(sensor_el, "Model", "")
-                        or _child_text(sensor_el, "Description", "")
-                    )
+                if cha.sensor is not None:
+                    sensor_desc = (cha.sensor.type or cha.sensor.model or cha.sensor.description or "").strip()
 
-                resp_el = _find_child(cha_el, "Response")
                 sens_obj: Optional[StationXMLSensitivity] = None
                 stages: List[StationXMLResponseStage] = []
                 first_pz: Optional[StationXMLPolesZeros] = None
 
-                if resp_el is not None:
-                    sens_el = _find_child(resp_el, "InstrumentSensitivity")
-                    if sens_el is not None:
-                        in_u, in_desc = _parse_units(_find_child(sens_el, "InputUnits"))
-                        out_u, out_desc = _parse_units(_find_child(sens_el, "OutputUnits"))
+                if cha.response is not None:
+                    ins_s = cha.response.instrument_sensitivity
+                    if ins_s is not None and ins_s.value is not None:
                         sens_obj = StationXMLSensitivity(
-                            value=_child_float(sens_el, "Value", 1.0),
-                            frequency=_child_float(sens_el, "Frequency", 1.0),
-                            input_units=in_u,
-                            output_units=out_u,
-                            input_units_description=in_desc,
-                            output_units_description=out_desc,
+                            value=float(ins_s.value),
+                            frequency=float(ins_s.frequency or 1.0),
+                            input_units=str(ins_s.input_units or ""),
+                            output_units=str(ins_s.output_units or ""),
+                            input_units_description=str(ins_s.input_units_description or ""),
+                            output_units_description=str(ins_s.output_units_description or ""),
                         )
-
-                    for stg_el in _findall_children(resp_el, "Stage"):
-                        stg = _parse_response_stage(stg_el)
-                        stages.append(stg)
+                    for stg in cha.response.response_stages:
+                        pz_obj: Optional[StationXMLPolesZeros] = None
+                        cf_obj: Optional[StationXMLCoefficients] = None
+                        if isinstance(stg, PolesZerosResponseStage):
+                            pz_obj = StationXMLPolesZeros(
+                                pz_transfer_function_type=str(stg.pz_transfer_function_type or "LAPLACE (RADIANS/SECOND)"),
+                                normalization_factor=float(stg.normalization_factor or 1.0),
+                                normalization_frequency=float(stg.normalization_frequency or 1.0),
+                                zeros=[complex(z) for z in (stg.zeros or [])],
+                                poles=[complex(p) for p in (stg.poles or [])],
+                                input_units=str(stg.input_units or ""),
+                                output_units=str(stg.output_units or ""),
+                                resource_id=str(getattr(stg, "resource_id", "") or ""),
+                            )
+                            if first_pz is None:
+                                first_pz = pz_obj
+                        elif isinstance(stg, CoefficientsTypeResponseStage):
+                            cf_obj = StationXMLCoefficients(
+                                cf_transfer_function_type=str(stg.cf_transfer_function_type or "DIGITAL"),
+                                numerator=[float(v) for v in (stg.numerator or [])],
+                                denominator=[float(v) for v in (stg.denominator or [])],
+                                input_units=str(stg.input_units or ""),
+                                output_units=str(stg.output_units or ""),
+                            )
+                        elif isinstance(stg, FIRResponseStage):
+                            cf_obj = StationXMLCoefficients(
+                                cf_transfer_function_type="DIGITAL",
+                                numerator=[float(v) for v in (stg.coefficients or [])],
+                                denominator=[],
+                                input_units=str(stg.input_units or ""),
+                                output_units=str(stg.output_units or ""),
+                            )
+                        gain_obj = (
+                            StationXMLStageGain(
+                                value=float(stg.stage_gain),
+                                frequency=float(stg.stage_gain_frequency or 1.0),
+                            )
+                            if stg.stage_gain is not None
+                            else None
+                        )
+                        stages.append(
+                            StationXMLResponseStage(
+                                number=int(stg.stage_sequence_number),
+                                poles_zeros=pz_obj,
+                                coefficients=cf_obj,
+                                stage_gain=gain_obj,
+                                decimation_input_sample_rate=float(stg.decimation_input_sample_rate) if stg.decimation_input_sample_rate else None,
+                                decimation_factor=int(stg.decimation_factor or 1),
+                                decimation_offset=int(stg.decimation_offset or 0),
+                                decimation_delay=float(stg.decimation_delay or 0.0),
+                                decimation_correction=float(stg.decimation_correction or 0.0),
+                                input_units=str(stg.input_units or ""),
+                                output_units=str(stg.output_units or ""),
+                            )
+                        )
                     stages.sort(key=lambda s: s.number)
-                    for stg in stages:
-                        if stg.poles_zeros is not None:
-                            first_pz = stg.poles_zeros
-                            break
 
                 cha_obj = StationXMLChannel(
                     network=net_code,
                     station=sta_code,
                     location=loc_code,
                     code=cha_code,
-                    latitude=_child_float(cha_el, "Latitude", sta_lat),
-                    longitude=_child_float(cha_el, "Longitude", sta_lon),
-                    elevation=_child_float(cha_el, "Elevation", sta_elev),
-                    depth=_child_float(cha_el, "Depth", 0.0),
-                    azimuth=_child_float(cha_el, "Azimuth", 0.0),
-                    dip=_child_float(cha_el, "Dip", 0.0),
-                    sample_rate=_child_float(cha_el, "SampleRate", 20.0),
+                    latitude=float(cha.latitude) if cha.latitude is not None else sta_lat,
+                    longitude=float(cha.longitude) if cha.longitude is not None else sta_lon,
+                    elevation=float(cha.elevation) if cha.elevation is not None else sta_elev,
+                    depth=float(cha.depth) if cha.depth is not None else 0.0,
+                    azimuth=float(cha.azimuth) if cha.azimuth is not None else 0.0,
+                    dip=float(cha.dip) if cha.dip is not None else 0.0,
+                    sample_rate=float(cha.sample_rate) if cha.sample_rate is not None else 20.0,
                     start_date=cha_sdate,
                     end_date=cha_edate,
-                    start_epoch=parse_iso_epoch(cha_sdate),
-                    end_epoch=parse_iso_epoch(cha_edate),
+                    start_epoch=cha_sep,
+                    end_epoch=cha_eep,
                     sensor_description=sensor_desc,
                     instrument_sensitivity=sens_obj,
                     poles_zeros=first_pz,
                     stages=stages,
+                    obspy_response=cha.response,
                 )
                 sta_obj.channels.append(cha_obj)
                 inv.channels.append(cha_obj)
@@ -576,30 +531,22 @@ def _eval_poles_zeros(
     freqs: np.ndarray,
     sample_rate: float,
 ) -> np.ndarray:
-    """Evaluate a StationXML PolesZeros transfer function over frequency array freqs (Hz)."""
+    """Evaluate a StationXML PolesZeros transfer function via ``scipy.signal``."""
     pz_type = (pz.pz_transfer_function_type or "").strip().upper()
-    if "RADIANS" in pz_type:
-        s = 1j * 2.0 * math.pi * freqs
-    elif "HERTZ" in pz_type:
-        s = 1j * freqs
-    elif "DIGITAL" in pz_type or "Z-TRANSFORM" in pz_type:
+    if "DIGITAL" in pz_type or "Z-TRANSFORM" in pz_type:
         sr = sample_rate if sample_rate > 0 else 20.0
         dt = 1.0 / sr
-        s = np.exp(1j * 2.0 * math.pi * freqs * dt)
-    else:
-        s = 1j * 2.0 * math.pi * freqs
+        wor_n = np.atleast_1d(2.0 * math.pi * freqs * dt).ravel()
+        b_z, a_z = signal.zpk2tf(pz.zeros, pz.poles, pz.normalization_factor)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            _, h = signal.freqz(b_z, a_z, worN=wor_n)
+        return np.where(np.isfinite(h), h, 0.0 + 0.0j).astype(np.complex128).reshape(freqs.shape)
 
-    num = np.full(freqs.shape, complex(pz.normalization_factor, 0.0), dtype=np.complex128)
-    for z in pz.zeros:
-        num = num * (s - z)
-    den = np.ones(freqs.shape, dtype=np.complex128)
-    for p in pz.poles:
-        den = den * (s - p)
-
-    pz_val = np.zeros(freqs.shape, dtype=np.complex128)
-    mask = np.abs(den) > 1e-30
-    pz_val[mask] = num[mask] / den[mask]
-    return pz_val
+    w_eval = (2.0 * math.pi * freqs) if "HERTZ" not in pz_type else freqs
+    w_1d = np.atleast_1d(w_eval).ravel()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        _, h = signal.freqs_zpk(pz.zeros, pz.poles, pz.normalization_factor, worN=w_1d)
+    return np.where(np.isfinite(h), h, 0.0 + 0.0j).astype(np.complex128).reshape(freqs.shape)
 
 
 def _eval_horner(coeffs: Sequence[float], x: np.ndarray) -> np.ndarray:
@@ -625,6 +572,21 @@ def eval_stationxml_response(
     f_arr = np.asarray(freqs_hz, dtype=np.float64)
     scalar_input = f_arr.ndim == 0
     freqs = np.atleast_1d(f_arr).astype(np.float64)
+
+    if (
+        include_sensitivity
+        and getattr(channel, "obspy_response", None) is not None
+        and getattr(channel.obspy_response, "response_stages", None)
+    ):
+        try:
+            resp_obs = channel.obspy_response.get_evalresp_response_for_frequencies(
+                freqs, output="DEF"
+            )
+            resp_arr = np.asarray(resp_obs, dtype=np.complex128)
+            if resp_arr.shape == freqs.shape and np.all(np.isfinite(resp_arr)):
+                return resp_arr[0] if scalar_input else resp_arr
+        except Exception:
+            pass
 
     resp = np.ones(freqs.shape, dtype=np.complex128)
     has_stage_gain = False

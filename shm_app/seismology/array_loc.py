@@ -33,10 +33,18 @@ from shm_app.seismology.calibration import (
     load_calibration_for_array,
 )
 from shm_app.seismology.location import (
+    NON_TRAVELTIME_PHASES,
     fit_depth_phase,
+    is_traveltime_phase,
     locate_by_slowness_azimuth,
     locate_by_sp_diff,
     locate_network_geiger,
+)
+from shm_app.seismology.nonlinloc import (
+    NLLOC_VELOCITY_MODELS,
+    find_nlloc_binaries,
+    is_nonlinloc_available,
+    locate_network_nonlinloc,
 )
 from shm_app.seismology.magnitudes import (
     MB_SIGMA_DEPTH,
@@ -70,6 +78,8 @@ __all__ = [
     "MB_SIGMA_DIST",
     "MB_SIGMA_GRID",
     "ML_SIGMA_TABLE",
+    "NLLOC_VELOCITY_MODELS",
+    "NON_TRAVELTIME_PHASES",
     "WA_STATIC_GAIN_IASPEI",
     "POOR_ELEMENT_CC_THRESHOLD",
     "SlownessCalibrationEntry",
@@ -92,13 +102,17 @@ __all__ = [
     "compute_vespagram",
     "correlate_traces",
     "corrpick_array",
+    "find_nlloc_binaries",
     "fit_depth_phase",
     "identify_phase",
     "identify_trace_picks",
+    "is_nonlinloc_available",
+    "is_traveltime_phase",
     "load_calibration_for_array",
     "locate_by_slowness_azimuth",
     "locate_by_sp_diff",
     "locate_network_geiger",
+    "locate_network_nonlinloc",
     "measure_amplitude_and_period",
     "ml_distance_sigma",
     "pick_onset_baer_kradolfer",

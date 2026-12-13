@@ -81,12 +81,11 @@ class LocalMagnitudeDialog(QDialog):
         # 2. Primary Action Strip
         act_h = QHBoxLayout()
         act_h.setSpacing(8)
-        self.btn_pick_ml = QPushButton("Pick ml Window (2-Click)")
+        self.btn_pick_ml = QPushButton("Pick ML Window (2-Click)")
         self.btn_pick_ml.setCheckable(True)
+        self.btn_pick_ml.setProperty("primary", True)
         self.btn_pick_ml.setStyleSheet(
-            "QPushButton { background-color: #21262d; border: 1px solid #30363d; color: #e6edf3; font-weight: bold; padding: 5px 12px; }"
             "QPushButton:checked { background-color: #1b4d2e; border-color: #3fb950; color: #e6ffed; }"
-            "QPushButton:hover { border-color: #58a6ff; }"
         )
         self.btn_pick_ml.toggled.connect(self.pickModeToggled.emit)
         act_h.addWidget(self.btn_pick_ml)
@@ -138,7 +137,7 @@ class LocalMagnitudeDialog(QDialog):
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(22)
         self.table.setHorizontalHeaderLabels(
-            ["Station", "Comp", "Dist (km)", "A_WA (mm)", "A (nm)", "T (s)", "ml (Resid)"]
+            ["Station", "Comp", "Dist (km)", "A_WA (mm)", "A (nm)", "T (s)", "ML (Resid)"]
         )
         hdr = self.table.horizontalHeader()
         for c in range(6):
@@ -228,7 +227,7 @@ class LocalMagnitudeDialog(QDialog):
             std_txt = f" ± {agg['d_ml']:.2f}" if agg["d_ml"] > 0 else ""
             self.lbl_mean_ml.setText(f"Mean ml = {agg['mean_ml']:.2f}{std_txt}   ({n_sta} station(s), {len(rows)} trace(s))")
         else:
-            self.lbl_mean_ml.setText("No ml measurements yet — pick a window on a horizontal trace")
+            self.lbl_mean_ml.setText("No ML measurements yet — pick a window on a horizontal trace")
 
         self.table.setRowCount(len(rows))
         for r_i, row in enumerate(rows):

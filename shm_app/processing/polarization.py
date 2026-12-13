@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Tuple
 import numpy as np
+from scipy import linalg as scipy_linalg
 
 from shm_app.core.fit_models import (
     FitDiagnosticResult,
@@ -111,7 +112,7 @@ def compute_mdir(
         cov_scaled = (mat_scaled @ mat_scaled.T) / max(1, z.size)
         if not np.all(np.isfinite(cov_scaled)):
             return _empty_mdir_result()
-        evals_scaled, evecs = np.linalg.eigh(cov_scaled)
+        evals_scaled, evecs = scipy_linalg.eigh(cov_scaled)
         evals = evals_scaled * (scale * scale)
     else:
         evals = np.zeros(3, dtype=np.float64)

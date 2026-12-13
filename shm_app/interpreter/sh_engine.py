@@ -12,7 +12,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from shm_app.core.config_station import SHMConfig, get_config
 from shm_app.core.fit_models import FitDiagnosticResult
 from shm_app.core.models import AnalysisParamSet, Trace
-from shm_app.io.evt import format_ev2view_summary
 from shm_app.processing.filters import filter_trace  # kept on module for mock.patch compatibility
 from shm_app.seismology.array_loc import SlownessCalibrationTable
 from shm_app.seismology.traveltime import get_ttt_manager
@@ -20,8 +19,6 @@ from shm_app.interpreter.sh_cmds_analysis import _AnalysisCommandsMixin
 from shm_app.interpreter.sh_cmds_io import _IOCommandsMixin
 from shm_app.interpreter.sh_cmds_processing import _ProcessingCommandsMixin
 from shm_app.interpreter.sh_parser import (
-    _IO_PATH_COMMANDS,
-    _KNOWN_QUALIFIERS,
     _safe_eval_math_expr,
     is_qualifier_token,
     split_quoted_tokens,

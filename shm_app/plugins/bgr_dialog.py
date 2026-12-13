@@ -37,7 +37,6 @@ from shm_app.plugins.bgr_fetch import (
     BGR_FDSN_DATASELECT_URL,
     DEFAULT_DOWNLOAD_DIR,
     GERMAN_NETWORK_PRESETS,
-    KNOWN_FDSN_DATASELECT_URLS,
     BGRFetchSummary,
     DiscoveredStation,
     MassDiscoveryResult,
@@ -50,7 +49,6 @@ from shm_app.plugins.download_workers import (
     MassDiscoveryWorker,
     MassDownloadWorker,
     StationDiscoveryWorker,
-    _NumericTableItem,
 )
 from shm_app.plugins.mass_download_tab import _MassDownloadTabMixin
 
@@ -300,7 +298,7 @@ class BGRFetchDialog(_MassDownloadTabMixin, QDialog):
 
         self.btn_download = QPushButton("Download Waveforms")
         self.btn_download.setMinimumHeight(32)
-        self.btn_download.setStyleSheet("font-weight: bold;")
+        self.btn_download.setProperty("primary", True)
         self.btn_download.clicked.connect(self._start_download)
         btn_row.addWidget(self.btn_download)
 
@@ -585,8 +583,20 @@ class BGRFetchDialog(_MassDownloadTabMixin, QDialog):
                     QMessageBox.warning(self, "Invalid Origin Time", f"Could not parse origin time '{self._origin_str}': {exc}")
                 return False
         elif self.engine is not None:
+            cur_p = getattr(self.engine, "current_params", None)
             evt = getattr(self.engine, "current_event", None)
-            if evt is not None and getattr(evt, "origin_time", None):
+            if cur_p is not None and getattr(cur_p, "origin", ""):
+                try:
+                    t0 = self._parse_origin_epoch(str(cur_p.origin))
+                    self._origin_str = str(cur_p.origin)
+                except Exception as exc:
+                    if not quiet:
+                        QMessageBox.warning(self, "Invalid Origin Time", str(exc))
+                    return False
+                if getattr(cur_p, "lat", 0.0) or getattr(cur_p, "lon", 0.0):
+                    self._origin_lat = float(cur_p.lat)
+                    self._origin_lon = float(cur_p.lon)
+            elif evt is not None and getattr(evt, "origin_time", None):
                 try:
                     t0 = self._parse_origin_epoch(str(evt.origin_time))
                     self._origin_str = str(evt.origin_time)
@@ -598,11 +608,15 @@ class BGRFetchDialog(_MassDownloadTabMixin, QDialog):
                 self._origin_lon = getattr(evt, "longitude", None)
             elif getattr(self.engine, "traces", None):
                 traces = self.engine.traces
-                t0 = min(float(tr.start_time) for tr in traces)
+                t0 = min(float(getattr(tr, "start_epoch", 0.0)) for tr in traces)
+                t_end = max(
+                    float(getattr(tr, "end_epoch", getattr(tr, "start_epoch", 0.0) + getattr(tr, "duration", 0.0)))
+                    for tr in traces
+                )
                 self._origin_str = datetime.datetime.fromtimestamp(
                     t0, tz=datetime.timezone.utc
                 ).isoformat()
-                self.set_time_window(t0, max(60, int(max(tr.end_time for tr in traces) - t0)))
+                self.set_time_window(t0, max(60, int(t_end - t0)))
                 return True
         if t0 is None:
             if not quiet:

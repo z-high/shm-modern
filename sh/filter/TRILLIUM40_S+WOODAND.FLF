@@ -1,0 +1,28 @@
+! filter produced by catflf
+! TF_VEL_S+WOODAND div TF_VEL_S+TRILLIUM40
+! filter produced by catflf
+! TRILLIUM40_S+WOODAND_x mul iaspei/BP_BORDERS_WOODAND
+! filter produced by catflf
+! TRILLIUM40_S+WOODAND_operation mul tmpfil_bp_0.025_70_2
+1357913578
+1
+1608.27
+7
+(-172.79,-262.37)
+(-172.79,262.37)
+(-0.1111,-0.1111)
+(-0.1111,0.1111)
+(0,0)
+(0,0)
+(0,0)
+10
+(-5.49779,-5.60886)
+(-5.49779,5.60886)
+(-0.0444031,-0.0444336)
+(-444.199,444.288)
+(-0.0444183,0.0444488)
+(-444.199,-444.288)
+(-0.111069,-0.11116)
+(-310.78,311.002)
+(-0.111069,0.11116)
+(-310.78,-311.002)

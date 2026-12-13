@@ -21,7 +21,6 @@ from shm_app.processing.spectrum import (
     compute_fft_spectrum,
     compute_mem_spectrum,
     compute_welch_power_spectrum,
-    find_surface_wave_amplitude,
     invert_brune_spectrum,
     scan_surface_waves,
 )
@@ -510,16 +509,34 @@ class _AnalysisCommandsMixin:
         vis = self.visible_traces()
         use_calib = self.calib_table if ("NOCALIB" not in quals) else None
 
-        if "GEIGER" in quals or "NET" in quals:
+        if "GEIGER" in quals or "NET" in quals or "NLLOC" in quals or quals.get("METHOD", "").upper() == "NLLOC" or quals.get("SOLVER", "").upper() == "NONLINLOC":
             all_picks = [p for t in vis for p in t.picks]
-            param, _resids, diag = locate_network_geiger(
-                all_picks,
-                depth_km=self.current_params.depth,
-                free_depth=("FREE" in quals),
-                config=self.config,
-                ttt=self.ttt,
-                return_diagnostics=True,
+            use_nll = (
+                "NLLOC" in quals
+                or quals.get("METHOD", "").upper() == "NLLOC"
+                or quals.get("SOLVER", "").upper() == "NONLINLOC"
             )
+            if use_nll:
+                from shm_app.seismology.array_loc import locate_network_nonlinloc
+
+                param, _resids, diag = locate_network_nonlinloc(
+                    all_picks,
+                    depth_km=self.current_params.depth,
+                    free_depth=("FREE" in quals),
+                    config=self.config,
+                    ttt=self.ttt,
+                    return_diagnostics=True,
+                    velocity_model=quals.get("MODEL", "IASP91"),
+                )
+            else:
+                param, _resids, diag = locate_network_geiger(
+                    all_picks,
+                    depth_km=self.current_params.depth,
+                    free_depth=("FREE" in quals),
+                    config=self.config,
+                    ttt=self.ttt,
+                    return_diagnostics=True,
+                )
             if self.last_focal_mechanism is not None:
                 setattr(param, "focal_mechanism", self.last_focal_mechanism)
                 diag.context_data["focal_mechanism"] = self.last_focal_mechanism
@@ -1191,6 +1208,13 @@ class _AnalysisCommandsMixin:
             ev_lon = float(quals["LON"]) if "LON" in quals else float(p.lon)
             depth_km = float(quals["DEPTH"]) if "DEPTH" in quals else float(p.depth)
             grid_step = float(quals.get("STEP", 10.0))
+            fm_solver = str(quals.get("SOLVER", "skhash")).strip().lower()
+            n_mc = int(float(quals.get("NMC", 30)))
+            known_mw = (
+                float(p.mag_mw)
+                if getattr(p, "mag_mw", 0.0) > 0.0
+                else (float(p.mag_ml) if getattr(p, "mag_ml", 0.0) > 0.0 else None)
+            )
             pols = extract_polarities_from_traces(
                 vis,
                 ev_lat,
@@ -1203,7 +1227,14 @@ class _AnalysisCommandsMixin:
                 raise ValueError(
                     "FIT /FOCAL requires at least one trace pick with non-zero polarity (sign +1/-1 or 'c'/'d')"
                 )
-            fm_res = solve_focal_mechanism(pols, grid_step_deg=grid_step, refine=("NOREFINE" not in quals))
+            fm_res = solve_focal_mechanism(
+                pols,
+                grid_step_deg=grid_step,
+                refine=("NOREFINE" not in quals),
+                solver=fm_solver,
+                n_mc=n_mc,
+                mw=known_mw,
+            )
             pol_tuples = [
                 (float(m["azimuth"]), float(m["takeoff"]), int(m["observed"]))
                 for m in fm_res["station_matches"]
@@ -1238,32 +1269,34 @@ class _AnalysisCommandsMixin:
                     )
                 )
 
+            unc_deg = float(fm_res.get("fault_plane_uncertainty", grid_step) or grid_step)
+            aux_unc_deg = float(fm_res.get("aux_plane_uncertainty", unc_deg) or unc_deg)
             fm_params = {
                 "strike": ParameterUncertainty(
                     name="strike",
                     value=float(fm_res["strike"]),
-                    standard_error=grid_step,
-                    confidence_interval_95=(float(fm_res["strike"]) - grid_step, float(fm_res["strike"]) + grid_step),
+                    standard_error=unc_deg,
+                    confidence_interval_95=(float(fm_res["strike"]) - 2.0 * unc_deg, float(fm_res["strike"]) + 2.0 * unc_deg),
                     unit="deg",
                 ),
                 "dip": ParameterUncertainty(
                     name="dip",
                     value=float(fm_res["dip"]),
-                    standard_error=grid_step,
-                    confidence_interval_95=(max(0.0, float(fm_res["dip"]) - grid_step), min(90.0, float(fm_res["dip"]) + grid_step)),
+                    standard_error=unc_deg,
+                    confidence_interval_95=(max(0.0, float(fm_res["dip"]) - 2.0 * unc_deg), min(90.0, float(fm_res["dip"]) + 2.0 * unc_deg)),
                     unit="deg",
                 ),
                 "rake": ParameterUncertainty(
                     name="rake",
                     value=float(fm_res["rake"]),
-                    standard_error=grid_step,
-                    confidence_interval_95=(float(fm_res["rake"]) - grid_step, float(fm_res["rake"]) + grid_step),
+                    standard_error=aux_unc_deg,
+                    confidence_interval_95=(float(fm_res["rake"]) - 2.0 * aux_unc_deg, float(fm_res["rake"]) + 2.0 * aux_unc_deg),
                     unit="deg",
                 ),
             }
             diag = FitDiagnosticResult(
                 fit_type=FitType.FOCAL_MECHANISM,
-                title=f"Double-Couple Focal Mechanism Fit ({fm_res['n_obs']} polarities)",
+                title=f"Focal Mechanism ({fm_res.get('solver', 'SKHASH')}, Q={fm_res.get('quality', '?')}, {fm_res['n_obs']} pol)",
                 converged=bool(fm_res["converged"]),
                 iterations=1,
                 dof=max(1, int(fm_res["n_obs"]) - 3),
@@ -1276,10 +1309,10 @@ class _AnalysisCommandsMixin:
             )
             self._emit_fit_diagnostic(diag)
             msg = (
-                f"Focal Mechanism Fit ({fm_res['n_obs']} polarities): "
+                f"Focal Mechanism Fit ({fm_res.get('solver', 'SKHASH')}, Q={fm_res.get('quality', '?')}, {fm_res['n_obs']} polarities): "
                 f"Strike={fm_res['strike']:.1f} deg, Dip={fm_res['dip']:.1f} deg, Rake={fm_res['rake']:.1f} deg "
                 f"(Aux: {fm_res['strike2']:.1f}/{fm_res['dip2']:.1f}/{fm_res['rake2']:.1f}, "
-                f"Misfit={fm_res['n_misfit']}/{fm_res['n_obs']} [{fm_res['misfit_ratio']:.2f}])"
+                f"Misfit={fm_res['n_misfit']}/{fm_res['n_obs']} [{fm_res['misfit_ratio']:.2f}], STDR={fm_res.get('stdr', 0.0):.2f})"
             )
             self.emit(msg)
             return msg

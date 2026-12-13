@@ -123,8 +123,8 @@ class TestPhase3Dialogs(unittest.TestCase):
                     imported.add(alias.name.split(".")[0])
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported.add(node.module.split(".")[0])
-        self.assertNotIn("scipy", imported)
-        self.assertNotIn("obspy", imported)
+        self.assertNotIn("reportlab", imported)
+        self.assertNotIn("tkinter", imported)
 
     def test_filter_dialog_order_16_autocut_and_zero_phase(self) -> None:
         cfg = get_config()

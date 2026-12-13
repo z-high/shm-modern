@@ -69,14 +69,14 @@ class PhaseDialogPanel(QWidget):
         self.phase_edit = QLineEdit("P")
         self.phase_edit.textChanged.connect(self._on_phase_text_changed)
         grid.addWidget(QLabel("Active:"), 0, 0)
-        grid.addWidget(self.phase_edit, 0, 1, 1, 3)
+        grid.addWidget(self.phase_edit, 0, 1, 1, 5)
 
         for idx, ph in enumerate(self.PHASE_PRESETS):
             btn = QPushButton(ph)
-            btn.setStyleSheet("padding: 1px 6px; min-height: 20px;")
+            btn.setStyleSheet("padding: 1px 4px; min-height: 19px;")
             btn.clicked.connect(lambda _checked=False, name=ph: self.set_phase_name(name))
-            row = 1 + idx // 4
-            col = idx % 4
+            row = 1 + idx // 6
+            col = idx % 6
             grid.addWidget(btn, row, col)
         layout.addWidget(grp_ph)
 
@@ -213,7 +213,7 @@ class ParameterBoxPanel(QWidget):
         layout.addLayout(set_row)
 
         # Event & Array Parameters Form
-        grp_p = QGroupBox("Analysis Parameters")
+        grp_p = QGroupBox("Event Parameters")
         form = QFormLayout(grp_p)
         form.setContentsMargins(4, 4, 4, 4)
         form.setVerticalSpacing(3)
@@ -369,7 +369,11 @@ class ParameterBoxPanel(QWidget):
             self.origin_edit.setText(p.origin)
             self.lat_spin.setValue(p.lat)
             self.lon_spin.setValue(p.lon)
-            reg_txt = f"[{p.region_id}] {p.region_name}" if p.region_name else "-"
+            if p.region_name:
+                rn = p.region_name.strip()
+                reg_txt = rn if rn.startswith("[") else f"[{p.region_id}] {rn}"
+            else:
+                reg_txt = "-"
             self.region_lbl.setText(reg_txt)
             ml_txt = f"ML:{p.mag_ml:.2f}±{p.d_ml:.2f}" if p.d_ml > 0 else f"ML:{p.mag_ml:.2f}"
             self.mags_lbl.setText(
@@ -418,7 +422,11 @@ class ParameterBoxPanel(QWidget):
             try:
                 self.dist_spin.setValue(p.distance)
                 self.azim_spin.setValue(p.azimuth)
-                self.region_lbl.setText(f"[{p.region_id}] {p.region_name}" if p.region_name else "-")
+                if p.region_name:
+                    rn = p.region_name.strip()
+                    self.region_lbl.setText(rn if rn.startswith("[") else f"[{p.region_id}] {rn}")
+                else:
+                    self.region_lbl.setText("-")
             finally:
                 self._updating_ui = False
 

@@ -1,0 +1,14 @@
+! Butterworth Bandpass of order 2
+! lower bound 9.999999e-03 Hz,  upper bound 1.000000e+02 Hz
+! created using $SH_UTIL/butfreq bp f 0.01 100 -f=BP_BORDERS_WOODAND -o=2
+1357913578
+1
+3.947053e+05
+2
+(0.000000e+00,0.000000e+00)
+(0.000000e+00,0.000000e+00)
+4
+(-4.440308e-02,-4.443359e-02)
+(-4.441995e+02,4.442883e+02)
+(-4.441833e-02,4.444885e-02)
+(-4.441995e+02,-4.442883e+02)

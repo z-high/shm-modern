@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 import numpy as np
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDoubleSpinBox,
     QGridLayout,
@@ -59,6 +60,7 @@ def _compute_fk_bundle(
     apply_calibration: bool = False,
     progress_callback: Optional[Callable[[int, int], bool]] = None,
     is_cancelled: Optional[Callable[[], bool]] = None,
+    method: str = "bf",
 ) -> Dict[str, Any]:
     """Run FK slowness grid search plus beam diagnostics, 2D ARF, and FitDiagnosticResult."""
     cfg = config or get_config()
@@ -74,6 +76,7 @@ def _compute_fk_bundle(
         progress_callback=progress_callback,
         calib_table=calib_table if apply_calibration else None,
         apply_calibration=bool(apply_calibration),
+        method=method,
     )
     if not res or (is_cancelled is not None and is_cancelled()):
         return {}
@@ -161,6 +164,7 @@ class FKWorker(QThread):
         parent: Optional[QWidget] = None,
         calib_table: Optional[SlownessCalibrationTable] = None,
         apply_calibration: bool = False,
+        method: str = "bf",
     ) -> None:
         super().__init__(parent)
         self.traces = traces
@@ -173,6 +177,7 @@ class FKWorker(QThread):
         self.config = config
         self.calib_table = calib_table
         self.apply_calibration = apply_calibration
+        self.method = method
         self._is_cancelled = False
 
     def cancel(self) -> None:
@@ -200,6 +205,7 @@ class FKWorker(QThread):
                 apply_calibration=self.apply_calibration,
                 progress_callback=cb,
                 is_cancelled=lambda: self._is_cancelled,
+                method=self.method,
             )
             if not self._is_cancelled and res:
                 self.finishedResult.emit(res)
@@ -261,7 +267,12 @@ class FKAnalysisDialog(QDialog):
         self.grid_spin.setSingleStep(2)
         self.grid_spin.setValue(41)
 
+        self.method_combo = QComboBox()
+        self.method_combo.addItem("Beamforming (BF)", "bf")
+        self.method_combo.addItem("Capon (High-Res)", "capon")
+
         self.btn_run = QPushButton("Compute FK")
+        self.btn_run.setProperty("primary", True)
         self.btn_run.clicked.connect(lambda: self.run_fk(sync=False))
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.setEnabled(False)
@@ -283,15 +294,17 @@ class FKAnalysisDialog(QDialog):
         ctrl_grid.addWidget(self.flo_spin, 0, 1)
         ctrl_grid.addWidget(QLabel("Freq Hi:"), 0, 2)
         ctrl_grid.addWidget(self.fhi_spin, 0, 3)
+        ctrl_grid.addWidget(QLabel("Method:"), 0, 4)
+        ctrl_grid.addWidget(self.method_combo, 0, 5)
+        ctrl_grid.addWidget(self.btn_run, 0, 6)
         ctrl_grid.addWidget(QLabel("Max Slowness:"), 1, 0)
         ctrl_grid.addWidget(self.max_slo_spin, 1, 1)
         ctrl_grid.addWidget(QLabel("Grid:"), 1, 2)
         ctrl_grid.addWidget(self.grid_spin, 1, 3)
-        ctrl_grid.addWidget(self.btn_run, 0, 4, 1, 1)
-        ctrl_grid.addWidget(self.btn_cancel, 1, 4, 1, 1)
+        ctrl_grid.addWidget(self.btn_cancel, 1, 6)
         ctrl_grid.addWidget(self.chk_apply_calib, 2, 0, 1, 3)
-        ctrl_grid.addWidget(self.calib_status_lbl, 2, 3, 1, 3)
-        ctrl_grid.setColumnStretch(5, 1)
+        ctrl_grid.addWidget(self.calib_status_lbl, 2, 3, 1, 4)
+        ctrl_grid.setColumnStretch(7, 1)
         layout.addLayout(ctrl_grid)
 
         self.progress_bar = QProgressBar()
@@ -312,12 +325,12 @@ class FKAnalysisDialog(QDialog):
 
         self.fig = Figure(figsize=(7.6, 4.6), dpi=95, facecolor="#10141d")
         self.canvas = FigureCanvas(self.fig)
-        layout.addWidget(self.canvas)
+        layout.addWidget(self.canvas, 1)
 
         bot_h = QHBoxLayout()
         self.chk_auto_locate = QCheckBox("Also run slowness location")
         self.chk_auto_locate.setChecked(False)
-        btn_adopt = QPushButton("Adopt Azimuth && Slowness to Parameter Box")
+        btn_adopt = QPushButton("Adopt to Event Parameters")
         btn_adopt.clicked.connect(self._on_adopt)
         btn_close = QPushButton("Close")
         btn_close.clicked.connect(self.accept)
@@ -450,6 +463,7 @@ class FKAnalysisDialog(QDialog):
             self.res_label.setStyleSheet("font-weight: bold; color: #58a6ff;")
             self.res_label.setText("Computing FK grid search, ARF, and beam diagnostics in background...")
 
+            fk_method = str(self.method_combo.currentData() or "bf")
             self.worker = FKWorker(
                 self.traces,
                 t_lo=self.t_lo,
@@ -462,6 +476,7 @@ class FKAnalysisDialog(QDialog):
                 parent=self,
                 calib_table=self.calib_table,
                 apply_calibration=apply_cal,
+                method=fk_method,
             )
             self.worker.progress.connect(self._on_fk_progress)
             self.worker.finishedResult.connect(self._on_fk_finished)
@@ -469,6 +484,7 @@ class FKAnalysisDialog(QDialog):
             self.worker.start()
         else:
             try:
+                fk_method = str(self.method_combo.currentData() or "bf")
                 res = _compute_fk_bundle(
                     self.traces,
                     t_lo=self.t_lo,
@@ -480,6 +496,7 @@ class FKAnalysisDialog(QDialog):
                     config=self.config,
                     calib_table=self.calib_table,
                     apply_calibration=apply_cal,
+                    method=fk_method,
                 )
             except Exception as exc:
                 self._on_fk_error(str(exc))

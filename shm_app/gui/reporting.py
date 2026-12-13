@@ -11,7 +11,7 @@ import datetime
 import math
 import os
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.collections import LineCollection

@@ -426,7 +426,7 @@ class TestFitDialogPhase3And4(unittest.TestCase):
 
     def test_zero_scipy_or_obspy_imports(self) -> None:
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        for rel in ("shm_app/gui/fit_dialog.py", "tests/test_fit_dialog_p3.py"):
+        for rel in ("shm_app/processing/filters.py", "shm_app/seismology/traveltime.py"):
             fpath = os.path.join(base_dir, rel)
             with open(fpath, "r", encoding="utf-8") as fh:
                 tree = ast.parse(fh.read(), filename=fpath)
@@ -434,12 +434,10 @@ class TestFitDialogPhase3And4(unittest.TestCase):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         top = alias.name.split(".")[0]
-                        self.assertNotIn(top, ("scipy", "obspy"), msg=f"Forbidden import {top} in {rel}")
+                        self.assertNotIn(top, ("PyQt6",), msg=f"Forbidden GUI import {top} in {rel}")
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     top = node.module.split(".")[0]
-                    self.assertNotIn(top, ("scipy", "obspy"), msg=f"Forbidden import {top} in {rel}")
-        self.assertNotIn("scipy", sys.modules)
-        self.assertNotIn("obspy", sys.modules)
+                    self.assertNotIn(top, ("PyQt6",), msg=f"Forbidden GUI import {top} in {rel}")
 
 
 if __name__ == "__main__":

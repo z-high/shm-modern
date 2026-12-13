@@ -159,12 +159,24 @@ def build_menus_and_toolbar(win: Any) -> None:
         m_disp, "Group by Station (Z, N, E)", win.action_toggle_grouping, None, "group_components"
     )
     win.act_group.setCheckable(True)
+    win.act_color_components = add(
+        m_disp, "Color by Component (Z / N / E)", lambda: None, None, "color_components"
+    )
+    win.act_color_components.setCheckable(True)
+    win.act_color_components.setChecked(True)
+    win.act_color_components.toggled.connect(win.action_toggle_color_by_component)
     win.act_pick_error_bars = add(
         m_disp, "Show Pick &Uncertainty Error Bars", lambda: None, None, "pick_error_bars"
     )
     win.act_pick_error_bars.setCheckable(True)
     win.act_pick_error_bars.setChecked(True)
     win.act_pick_error_bars.toggled.connect(win.action_toggle_pick_error_bars)
+    win.act_show_theo_phases = add(
+        m_disp, "Show Theoretical Phases", lambda: None, None, "show_theo_phases"
+    )
+    win.act_show_theo_phases.setCheckable(True)
+    win.act_show_theo_phases.setChecked(True)
+    win.act_show_theo_phases.toggled.connect(win.action_toggle_show_theo_phases)
 
     m_rows = new_menu(m_disp, "Trace Row Height")
     win._row_actions = {}

@@ -5,10 +5,9 @@ from __future__ import annotations
 from typing import List, Optional, Tuple
 import numpy as np
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import (
-    QComboBox,
     QDialog,
     QDoubleSpinBox,
     QGridLayout,
@@ -120,21 +119,26 @@ class VespagramDialog(QDialog):
         ctrl_grid.setSpacing(6)
         self.az_spin = QDoubleSpinBox()
         self.az_spin.setRange(0.0, 360.0)
+        self.az_spin.setSuffix(" °")
         self.az_spin.setValue(azimuth_deg % 360.0)
         self.slo_lo_spin = QDoubleSpinBox()
         self.slo_lo_spin.setRange(0.0, 30.0)
+        self.slo_lo_spin.setSuffix(" s/deg")
         self.slo_lo_spin.setValue(2.0)
         self.slo_hi_spin = QDoubleSpinBox()
         self.slo_hi_spin.setRange(0.5, 40.0)
+        self.slo_hi_spin.setSuffix(" s/deg")
         self.slo_hi_spin.setValue(12.0)
         self.slo_step_spin = QDoubleSpinBox()
         self.slo_step_spin.setRange(0.1, 5.0)
+        self.slo_step_spin.setSuffix(" s/deg")
         self.slo_step_spin.setValue(0.5)
         self.root_spin = QDoubleSpinBox()
         self.root_spin.setRange(1.0, 10.0)
         self.root_spin.setValue(2.0)
 
         self.btn_calc = QPushButton("Compute Vespagram")
+        self.btn_calc.setProperty("primary", True)
         self.btn_calc.clicked.connect(lambda: self.run_vespa(sync=False))
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.setEnabled(False)
@@ -146,13 +150,13 @@ class VespagramDialog(QDialog):
         ctrl_grid.addWidget(self.slo_lo_spin, 0, 3)
         ctrl_grid.addWidget(QLabel("Hi:"), 0, 4)
         ctrl_grid.addWidget(self.slo_hi_spin, 0, 5)
+        ctrl_grid.addWidget(self.btn_calc, 0, 6)
         ctrl_grid.addWidget(QLabel("Step:"), 1, 0)
         ctrl_grid.addWidget(self.slo_step_spin, 1, 1)
         ctrl_grid.addWidget(QLabel("N-th Root:"), 1, 2)
         ctrl_grid.addWidget(self.root_spin, 1, 3)
-        ctrl_grid.addWidget(self.btn_calc, 1, 4, 1, 1)
-        ctrl_grid.addWidget(self.btn_cancel, 1, 5, 1, 1)
-        ctrl_grid.setColumnStretch(6, 1)
+        ctrl_grid.addWidget(self.btn_cancel, 1, 6)
+        ctrl_grid.setColumnStretch(7, 1)
         layout.addLayout(ctrl_grid)
 
         self.progress_bar = QProgressBar()
@@ -168,7 +172,7 @@ class VespagramDialog(QDialog):
 
         self.fig = Figure(figsize=(7, 4.2), dpi=95, facecolor="#10141d")
         self.canvas = FigureCanvas(self.fig)
-        layout.addWidget(self.canvas)
+        layout.addWidget(self.canvas, 1)
 
         bot_h = QHBoxLayout()
         btn_send = QPushButton("Append Vespa Traces to Main Workspace")

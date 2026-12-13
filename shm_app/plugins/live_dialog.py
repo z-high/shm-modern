@@ -16,7 +16,6 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -112,7 +111,7 @@ class LiveEventDialog(QDialog):
         root.addLayout(footer)
 
     def _build_top_bar(self) -> QGroupBox:
-        top_box = QGroupBox("Live Stream Control (Opt-In)")
+        top_box = QGroupBox("Live Event Monitor")
         top_l = QHBoxLayout(top_box)
         top_l.setSpacing(10)
 

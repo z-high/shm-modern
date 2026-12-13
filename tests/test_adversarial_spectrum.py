@@ -75,7 +75,7 @@ class TestSpectralSourceInversionM09(unittest.TestCase):
                 imported.append(node.module)
         for mod in imported:
             root = mod.split(".")[0]
-            self.assertNotIn(root, ("PyQt6", "PyQt5", "PySide6", "scipy", "obspy"))
+            self.assertNotIn(root, ("PyQt6", "PyQt5", "PySide6"))
 
     def test_forward_brune_and_boatwright_models(self) -> None:
         freqs = np.array([0.0, 0.01, 1.0, 2.0, 10.0, 20.0])

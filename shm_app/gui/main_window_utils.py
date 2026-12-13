@@ -107,6 +107,93 @@ def apply_dark_theme(app: Optional[QApplication]) -> None:
     pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor("#484f58"))
     pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor("#6e7681"))
     app.setPalette(pal)
+
+    check_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "check_white.svg").replace("\\", "/")
+    app.setStyleSheet(
+        f"""
+        QGroupBox {{
+            border: 1px solid #30363d;
+            border-radius: 5px;
+            margin-top: 10px;
+            padding-top: 12px;
+        }}
+        QGroupBox::title {{
+            subcontrol-origin: margin;
+            subcontrol-position: top left;
+            left: 10px;
+            padding: 0 5px;
+            color: #8b949e;
+            font-weight: 600;
+        }}
+        QCheckBox::indicator {{
+            width: 14px;
+            height: 14px;
+            border-radius: 3px;
+            border: 1px solid #6e7681;
+            background-color: #0d1117;
+        }}
+        QCheckBox::indicator:hover {{
+            border-color: #58a6ff;
+        }}
+        QCheckBox::indicator:checked {{
+            background-color: #1f6feb;
+            border-color: #388bfd;
+            image: url({check_icon});
+        }}
+        QCheckBox::indicator:disabled {{
+            background-color: #161b22;
+            border-color: #30363d;
+        }}
+        QPushButton[primary="true"] {{
+            background-color: #1f6feb;
+            color: #ffffff;
+            border: 1px solid #388bfd;
+            border-radius: 4px;
+            padding: 5px 14px;
+            font-weight: 600;
+        }}
+        QPushButton[primary="true"]:hover {{
+            background-color: #388bfd;
+        }}
+        QPushButton[primary="true"]:disabled {{
+            background-color: #161b22;
+            color: #484f58;
+            border-color: #21262d;
+        }}
+        QScrollBar:vertical {{
+            background: #0d1117;
+            width: 8px;
+            margin: 0px;
+        }}
+        QScrollBar::handle:vertical {{
+            background: #30363d;
+            min-height: 24px;
+            border-radius: 4px;
+        }}
+        QScrollBar::handle:vertical:hover {{
+            background: #484f58;
+        }}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+            height: 0px;
+        }}
+        QScrollBar:horizontal {{
+            background: #0d1117;
+            height: 8px;
+            margin: 0px;
+        }}
+        QScrollBar::handle:horizontal {{
+            background: #30363d;
+            min-width: 24px;
+            border-radius: 4px;
+        }}
+        QScrollBar::handle:horizontal:hover {{
+            background: #484f58;
+        }}
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+            width: 0px;
+        }}
+        """
+    )
     app.setProperty("_shm_dark_theme_applied", True)
 
 

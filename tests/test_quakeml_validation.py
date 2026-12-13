@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from shm_app import SHM_DEFAULT_ROOT
 from shm_app.core.models import AnalysisParamSet, PhasePick, Trace
 from shm_app.core.time_utils import parse_sh_time
 from shm_app.io.geojson import export_geojson, parse_geojson, write_geojson
@@ -187,7 +188,7 @@ class TestQuakeMLAndGeoJSON(unittest.TestCase):
         self.assertAlmostEqual(np1["rake"], -80.0, places=2)
 
     def test_parse_legacy_quakeml_example(self) -> None:
-        legacy_qml = "/home/zhigh/Documents/Antigravity/SHM/sh/util/quakeml/example.xml"
+        legacy_qml = os.path.join(SHM_DEFAULT_ROOT, "data-examples", "quakeml", "example.xml")
         if not os.path.isfile(legacy_qml):
             self.skipTest("Bundled legacy QuakeML example.xml not found")
         parsed = parse_quakeml(legacy_qml)

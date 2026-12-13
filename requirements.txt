@@ -1,3 +1,7 @@
 PyQt6>=6.4.0
 numpy>=1.23.0
+scipy>=1.10.0
+obspy>=1.4.0
 matplotlib>=3.6.0
+pyrocko>=2024.0.0
+SKHASH>=1.1.0

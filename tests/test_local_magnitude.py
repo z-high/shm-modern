@@ -13,9 +13,12 @@ from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication
 
 from shm_app.core.config_station import get_config
-from shm_app.core.models import Trace
+from shm_app.core.models import AnalysisParamSet, PhasePick, Trace
+from shm_app.core.time_utils import format_sh_time
 from shm_app.gui.collapsible import CollapsibleSection
+from shm_app.gui.dialog_event_summary import EventSummaryDialog
 from shm_app.gui.dialog_ml import LocalMagnitudeDialog
+from shm_app.gui.dialogs_location import NetworkLocationDialog
 from shm_app.gui.main_window import SHMMainWindow
 from shm_app.gui.world_map import WorldMapDialog
 from shm_app.interpreter.sh_engine import SHCommandEngine
@@ -23,6 +26,8 @@ from shm_app.plugins.bgr_dialog import BGRFetchDialog
 from shm_app.plugins.live_dialog import LiveEventDialog
 from shm_app.plugins.live_service import LiveEventCoordinator
 from shm_app.processing.filters import filter_trace
+from shm_app.seismology.array_loc import is_traveltime_phase, locate_network_geiger
+from shm_app.seismology.geodesy import sphere_diff
 from shm_app.seismology.magnitudes import (
     DEG_TO_KM,
     ML_SIGMA_TABLE,
@@ -31,6 +36,7 @@ from shm_app.seismology.magnitudes import (
     measure_amplitude_and_period,
     ml_distance_sigma,
 )
+from shm_app.seismology.traveltime import get_ttt_manager
 
 
 def _ensure_qapp() -> QApplication:
@@ -240,6 +246,64 @@ class TestLocalMagnitudeGUIAndCollapsibles(unittest.TestCase):
         wmap = WorldMapDialog(eng, config=cfg)
         self.assertFalse(wmap.sec_layers.is_expanded())
         wmap.close()
+        self.app.processEvents()
+
+    def test_ml_picks_excluded_from_network_location_and_geiger(self) -> None:
+        self.assertTrue(is_traveltime_phase("Pg"))
+        self.assertTrue(is_traveltime_phase("Sg"))
+        self.assertTrue(is_traveltime_phase("P"))
+        for amp_ph in ("ML", "ml", "mb", "MS", "M_L", "AMPL", ""):
+            self.assertFalse(is_traveltime_phase(amp_ph), f"Expected {amp_ph!r} to be non-traveltime")
+
+        cfg = get_config()
+        ttt = get_ttt_manager(cfg.inputs_dir)
+        true_lat, true_lon, true_z = 50.1, 12.3, 10.0
+        stations = ["GRA1", "BFO", "FUR", "CLZ", "MOX"]
+        t0 = 1526230528.0
+
+        tt_picks: list[PhasePick] = []
+        for st_code in stations:
+            st = cfg.get_station(st_code)
+            dist, _, _ = sphere_diff(st.lat, st.lon, true_lat, true_lon)
+            tt_p = ttt.travel_time("Pg", max(0.05, dist), true_z)
+            tt_s = ttt.travel_time("Sg", max(0.05, dist), true_z)
+            tt_picks.append(PhasePick(name="Pg", onset=format_sh_time(t0 + tt_p), station=st_code, comp="Z", weight=9))
+            tt_picks.append(PhasePick(name="Sg", onset=format_sh_time(t0 + tt_s), station=st_code, comp="N", weight=9))
+
+        amp_picks = [
+            PhasePick(name="ML", onset=format_sh_time(t0 + 18.0), station="GRA1", comp="N", weight=2, ampl=500.0, period=0.2),
+            PhasePick(name="ml", onset=format_sh_time(t0 + 22.0), station="BFO", comp="E", weight=2, ampl=400.0, period=0.2),
+            PhasePick(name="mb", onset=format_sh_time(t0 + 15.0), station="FUR", comp="Z", weight=2, ampl=200.0, period=1.0),
+            PhasePick(name="MS", onset=format_sh_time(t0 + 30.0), station="CLZ", comp="Z", weight=2, ampl=300.0, period=20.0),
+            PhasePick(name="AMPL", onset=format_sh_time(t0 + 19.0), station="MOX", comp="E", weight=2),
+        ]
+        mixed_picks = tt_picks + amp_picks
+
+        _param, _resids, diag = locate_network_geiger(
+            mixed_picks,
+            depth_km=10.0,
+            free_depth=False,
+            config=cfg,
+            ttt=ttt,
+            return_diagnostics=True,
+        )
+        self.assertEqual(len(diag.residuals), len(tt_picks))
+        self.assertTrue(all(is_traveltime_phase(r.phase) for r in diag.residuals))
+
+        dlg = NetworkLocationDialog(mixed_picks, initial_depth=10.0, config=cfg)
+        try:
+            self.assertEqual(len(dlg.picks), len(tt_picks))
+            self.assertEqual(dlg.table.rowCount(), len(tt_picks))
+            phases_in_table = {dlg.table.item(r, 2).text() for r in range(dlg.table.rowCount())}
+            self.assertEqual(phases_in_table, {"Pg", "Sg"})
+        finally:
+            dlg.close()
+
+        summary_dlg = EventSummaryDialog(AnalysisParamSet(lat=true_lat, lon=true_lon, depth=true_z), mixed_picks)
+        try:
+            self.assertIn("ML", summary_dlg.text_edit.toPlainText())
+        finally:
+            summary_dlg.close()
         self.app.processEvents()
 
 

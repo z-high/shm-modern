@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass
+import io
 import logging
 import math
 import os
 import struct
 from typing import Any, Dict, List, Optional, Tuple
+import warnings
 import numpy as np
+from obspy import Stream as ObsPyStream
+from obspy import Trace as ObsPyTrace
+from obspy import UTCDateTime
+from obspy import read as obspy_read
 
 from shm_app.core.config_station import SHMConfig, get_config
 from shm_app.core.models import Trace
@@ -412,47 +418,79 @@ def read_mseed_bytes(
     config: Optional[SHMConfig] = None,
     source_path: str = "",
 ) -> List[Trace]:
-    """Decode raw Mini-SEED bytes into continuous/merged Traces in nm/s."""
+    """Decode raw Mini-SEED bytes via ObsPy/libmseed into continuous/merged Traces in nm/s."""
     cfg = config or get_config()
     if len(raw) < 64:
         return []
 
     traces_by_key: Dict[Tuple[str, str, str, str], List[Tuple[float, float, np.ndarray]]] = {}
-    offset = 0
-    total_len = len(raw)
+    read_kwargs: Dict[str, Any] = {"format": "MSEED"}
+    if t_start is not None and duration is not None:
+        read_kwargs["starttime"] = UTCDateTime(float(t_start))
+        read_kwargs["endtime"] = UTCDateTime(float(t_start) + float(duration))
 
-    while offset + 64 <= total_len:
-        try:
-            hdr = parse_seed_header(raw[offset : offset + min(512, total_len - offset)])
-        except Exception as exc:
+    st_obs = None
+    try:
+        with warnings.catch_warnings(record=True) as ws:
+            warnings.simplefilter("always")
+            st_obs = obspy_read(io.BytesIO(raw), **read_kwargs)
+        for w in ws:
             logger.warning(
-                "Stopping Mini-SEED parse at byte offset %d (%s): %s",
-                offset,
+                "Stopping Mini-SEED parse warning (%s): %s",
                 source_path or "<bytes>",
-                exc,
+                w.message,
             )
-            break
+    except Exception as exc:
+        logger.warning(
+            "Stopping Mini-SEED parse (%s): %s",
+            source_path or "<bytes>",
+            exc,
+        )
+        st_obs = None
 
-        reclth = hdr.reclth if hdr.reclth >= 128 else 4096
-        if offset + reclth > total_len:
-            reclth = total_len - offset
-
-        rec_end_epoch = hdr.start_epoch + max(0, hdr.no_of_samples - 1) * hdr.dt
-        # Filter by time window if requested
-        if t_start is not None and duration is not None:
-            win_end = t_start + duration
-            if rec_end_epoch < t_start or hdr.start_epoch > win_end:
-                offset += reclth
+    if st_obs is not None and len(st_obs) > 0:
+        for obs_tr in st_obs:
+            s = obs_tr.stats
+            samples = np.asarray(obs_tr.data, dtype=np.float64)
+            if samples.size == 0:
                 continue
-
-        frame_bytes = raw[offset + hdr.databegin : offset + reclth]
-        samples = _decode_record_samples(frame_bytes, hdr)
-
-        if samples.size > 0:
-            key = (hdr.station, hdr.channel, hdr.network, hdr.locid)
-            traces_by_key.setdefault(key, []).append((hdr.start_epoch, hdr.dt, samples))
-
-        offset += reclth
+            key = (
+                (s.station or "").strip().upper(),
+                (s.channel or "").strip().upper(),
+                (s.network or "").strip().upper(),
+                "" if (s.location or "").strip() in ("", "--") else s.location.strip().upper(),
+            )
+            traces_by_key.setdefault(key, []).append((float(s.starttime.timestamp), float(s.delta), samples))
+    else:
+        # Fallback for synthetic/non-standard Mini-SEED buffers (e.g. 256-byte LE records)
+        offset = 0
+        total_len = len(raw)
+        while offset + 64 <= total_len:
+            try:
+                hdr = parse_seed_header(raw[offset : offset + min(512, total_len - offset)])
+            except Exception as exc:
+                logger.warning(
+                    "Stopping Mini-SEED parse at byte offset %d (%s): %s",
+                    offset,
+                    source_path or "<bytes>",
+                    exc,
+                )
+                break
+            reclth = hdr.reclth if hdr.reclth >= 128 else 4096
+            if offset + reclth > total_len:
+                reclth = total_len - offset
+            rec_end_epoch = hdr.start_epoch + max(0, hdr.no_of_samples - 1) * hdr.dt
+            if t_start is not None and duration is not None:
+                win_end = t_start + duration
+                if rec_end_epoch < t_start or hdr.start_epoch > win_end:
+                    offset += reclth
+                    continue
+            frame_bytes = raw[offset + hdr.databegin : offset + reclth]
+            samples = _decode_record_samples(frame_bytes, hdr)
+            if samples.size > 0:
+                key = (hdr.station, hdr.channel, hdr.network, hdr.locid)
+                traces_by_key.setdefault(key, []).append((hdr.start_epoch, hdr.dt, samples))
+            offset += reclth
 
     out_traces: List[Trace] = []
     for (station, channel, network, locid), segments in traces_by_key.items():
@@ -571,6 +609,7 @@ def read_mseed_bytes(
                 instype=tr_inst,
                 extra_headers=extra_headers,
                 source_path=source_path,
+                obspy_response=getattr(ch_meta, "obspy_response", None) if ch_meta is not None else None,
             )
             out_traces.append(tr)
 
@@ -602,45 +641,38 @@ def read_mseed_file(
 
 
 def write_mseed_file(filepath: str, traces: List[Trace], reclth: int = 4096) -> None:
-    """Write a list of Traces to a Steim-1 Mini-SEED file."""
+    """Write a list of Traces to a Steim-1 Mini-SEED file via ObsPy/libmseed."""
     if not isinstance(reclth, int) or isinstance(reclth, bool) or reclth < 128 or (reclth & (reclth - 1)) != 0:
         raise ValueError(f"Mini-SEED record length must be a power of 2 >= 128, got {reclth!r}")
     os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
-    seqno = 1
-    with open(filepath, "wb") as f:
-        for tr in traces:
-            calib = tr.calib if tr.calib > 0 else 1.0
-            raw_vals = np.asarray(tr.data, dtype=np.float64) / calib
-            if raw_vals.size > 0 and not np.all(np.isfinite(raw_vals)):
-                logger.warning(
-                    "Trace %s.%s contains non-finite samples; replacing with 0 for Mini-SEED export",
-                    tr.station,
-                    tr.channel3,
-                )
-                raw_vals = np.nan_to_num(raw_vals, nan=0.0, posinf=0.0, neginf=0.0)
-            counts = np.clip(np.round(raw_vals), -2147483648.0, 2147483647.0).astype(np.int32)
-            idx = 0
-            prev = 0
-            while idx < counts.size:
-                rec_start = tr.start_epoch + idx * tr.delta
-                rec_bytes, n_packed = compress_steim1_record(
-                    counts[idx:],
-                    station=tr.station,
-                    channel=tr.channel3,
-                    network=tr.network or "GR",
-                    locid=tr.locid or "",
-                    start_epoch=rec_start,
-                    dt=tr.delta,
-                    seqno=seqno,
-                    prev_sample=prev,
-                    reclth=reclth,
-                )
-                if n_packed <= 0:
-                    break
-                f.write(rec_bytes)
-                prev = int(counts[idx + n_packed - 1])
-                idx += n_packed
-                seqno = (seqno % 999999) + 1
+    obs_traces: List[ObsPyTrace] = []
+    for tr in traces:
+        calib = tr.calib if tr.calib > 0 else 1.0
+        raw_vals = np.asarray(tr.data, dtype=np.float64) / calib
+        if raw_vals.size > 0 and not np.all(np.isfinite(raw_vals)):
+            logger.warning(
+                "Trace %s.%s contains non-finite samples; replacing with 0 for Mini-SEED export",
+                tr.station,
+                tr.channel3,
+            )
+            raw_vals = np.nan_to_num(raw_vals, nan=0.0, posinf=0.0, neginf=0.0)
+        counts = np.clip(np.round(raw_vals), -2147483648.0, 2147483647.0).astype(np.int32)
+        if counts.size == 0:
+            continue
+        obs_tr = ObsPyTrace(data=counts)
+        obs_tr.stats.network = (tr.network or "GR")[:2].upper()
+        obs_tr.stats.station = (tr.station or "STAT")[:5].upper()
+        obs_tr.stats.location = "" if (tr.locid or "").strip() in ("", "--") else tr.locid.strip()[:2].upper()
+        obs_tr.stats.channel = tr.channel3
+        obs_tr.stats.delta = float(tr.delta) if tr.delta > 0.0 else 0.05
+        obs_tr.stats.starttime = UTCDateTime(float(tr.start_epoch))
+        obs_traces.append(obs_tr)
+
+    if obs_traces:
+        ObsPyStream(obs_traces).write(filepath, format="MSEED", encoding="STEIM1", reclen=reclth)
+    else:
+        with open(filepath, "wb"):
+            pass
 
 
 # Backward-compatible re-exports from shm_app.io.sfd (placed after parse_seed_header/read_mseed_file).

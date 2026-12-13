@@ -882,7 +882,7 @@ class TestAmpersandEscaping(UsabilityBase):
         self.assertIn("Adopt Azimuth && Incidence", pm_btns)
 
         fk_btns = [b.text() for b in fk_dlg.findChildren(QPushButton) if "Adopt" in b.text()]
-        self.assertIn("Adopt Azimuth && Slowness to Parameter Box", fk_btns)
+        self.assertIn("Adopt to Event Parameters", fk_btns)
 
         read_grps = [g.title() for g in read_dlg.findChildren(QGroupBox)]
         self.assertIn("Data Source && Stream Options", read_grps)

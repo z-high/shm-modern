@@ -9,6 +9,7 @@ import numpy as np
 
 from PyQt6.QtWidgets import QMessageBox
 
+from shm_app.core.config_station import StationInfo
 from shm_app.core.models import Trace
 from shm_app.core.session import SessionManager
 from shm_app.io.ascii_io import read_ascii_file
@@ -78,11 +79,26 @@ class _MainWindowSessionMixin:
             return None
         for cand in trs:
             if cand.station.upper() == sta and cand.channel3.upper() == ch3:
-                return cand.data
+                return self._align_session_trace_data(cand, raw_tr)
         for cand in trs:
             if cand.station.upper() == sta:
-                return cand.data
-        return trs[0].data if trs else None
+                return self._align_session_trace_data(cand, raw_tr)
+        return self._align_session_trace_data(trs[0], raw_tr) if trs else None
+
+    @staticmethod
+    def _align_session_trace_data(cand: Trace, raw_tr: Dict[str, Any]) -> np.ndarray:
+        """Slice disk trace data to match the saved trace's start_epoch and sample count."""
+        data = np.asarray(cand.data, dtype=np.float64)
+        saved_ep = float(raw_tr.get("start_epoch") or 0.0)
+        saved_n = int(raw_tr.get("n_samples") or raw_tr.get("length") or 0)
+        dt = float(cand.delta or raw_tr.get("delta") or 0.0)
+        if saved_ep > 0.0 and cand.start_epoch > 0.0 and dt > 0.0:
+            i0 = int(round((saved_ep - cand.start_epoch) / dt))
+            if 0 < i0 < data.size:
+                data = data[i0:]
+        if saved_n > 0 and data.size > saved_n:
+            data = data[:saved_n]
+        return data
 
     def restore_session(self, session_path: Optional[Union[str, os.PathLike]] = None) -> bool:
         mgr = SessionManager(session_path) if session_path is not None else self.session_manager
@@ -138,6 +154,26 @@ class _MainWindowSessionMixin:
         self._unfiltered_by_uid.clear()
         replayed_traces: List[Trace] = []
         for tr in kept_traces:
+            eh = tr.extra_headers or {}
+            slat = eh.get("station_lat")
+            slon = eh.get("station_lon")
+            if slat is not None and slon is not None:
+                try:
+                    lat_f, lon_f = float(slat), float(slon)
+                    if abs(lat_f) > 1e-6 or abs(lon_f) > 1e-6:
+                        sta_u = (tr.station or "").strip().upper()
+                        elev_f = float(eh.get("station_elev") or 0.0)
+                        if sta_u:
+                            prev = self.config.stations.get(sta_u)
+                            self.config.stations[sta_u] = StationInfo(
+                                code=sta_u,
+                                lat=lat_f,
+                                lon=lon_f,
+                                elevation=elev_f,
+                                instrument=(prev.instrument if prev is not None else ""),
+                            )
+                except (TypeError, ValueError):
+                    pass
             uid = str(tr.extra_headers.get("_raw_uid") or "")
             if not uid:
                 uid = uuid.uuid4().hex

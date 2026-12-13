@@ -1,0 +1,18 @@
+! filter produced by catflf
+! TF_VEL_S+WOODAND div TF_VEL_S+STS1
+! filter produced by catflf
+! STS1_S+WOODAND_x mul iaspei/BP_BORDERS_WOODAND
+1357913578
+1
+820.987
+3
+(-0.0123413,0.0123413)
+(-0.0123413,-0.0123413)
+(0,0)
+6
+(-5.49779,-5.60886)
+(-5.49779,5.60886)
+(-0.0444031,-0.0444336)
+(-444.199,444.288)
+(-0.0444183,0.0444488)
+(-444.199,-444.288)

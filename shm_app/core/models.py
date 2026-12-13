@@ -294,6 +294,7 @@ class Trace:
     theo_picks: Dict[str, float] = field(default_factory=dict)  # phase_name -> epoch
     extra_headers: Dict[str, Any] = field(default_factory=dict)
     source_path: str = ""
+    obspy_response: Optional[Any] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.data = np.asarray(self.data, dtype=np.float64)

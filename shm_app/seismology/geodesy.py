@@ -1,100 +1,121 @@
-"""Spherical geodesic forward and inverse functions matching earthloc.c."""
+"""Geodesic forward and inverse functions backed by ObsPy WGS84 geodetics."""
 
 from __future__ import annotations
 
 import math
 from typing import Tuple
+import warnings
+
+from obspy.geodetics import degrees2kilometers, gps2dist_azimuth, kilometer2degrees
+
+# WGS84 ellipsoid parameters matching ObsPy's gps2dist_azimuth
+_WGS84_A = 6378137.0
+_WGS84_F = 1.0 / 298.257223563
+_WGS84_B = _WGS84_A * (1.0 - _WGS84_F)
+
+
+def _normalize_lon(lon_deg: float) -> float:
+    lon = ((float(lon_deg) + 180.0) % 360.0) - 180.0
+    if lon <= -180.0:
+        lon += 360.0
+    return lon
 
 
 def sphere_add(lat_deg: float, lon_deg: float, dist_deg: float, azim_deg: float) -> Tuple[float, float]:
-    """Compute target (elat, elon) from starting (slat, slon), angular distance dist_deg,
-    and azimuth azim_deg matching mb_sphereadd in earthloc.c.
+    """Compute target ``(elat, elon)`` from starting ``(lat_deg, lon_deg)``,
+    angular distance ``dist_deg``, and azimuth ``azim_deg`` on the WGS84 ellipsoid
+    (Vincenty's direct formula, inverse of :func:`sphere_diff`).
     """
-    slat = 90.0 - float(lat_deg)
-    slon = float(lon_deg)
-    if slon < 0.0:
-        slon += 360.0
+    lat1 = float(lat_deg)
+    lon1 = float(lon_deg)
+    d_deg = float(dist_deg)
+    if abs(d_deg) < 1e-12:
+        return max(-90.0, min(90.0, lat1)), _normalize_lon(lon1)
 
-    bazim = float(azim_deg) % 360.0
-    invert = bazim > 180.0
-    if invert:
-        bazim = 360.0 - bazim
+    s = float(degrees2kilometers(d_deg)) * 1000.0
+    alpha1 = math.radians(float(azim_deg) % 360.0)
+    phi1 = math.radians(lat1)
 
-    slat_r = math.radians(slat)
-    dist_r = math.radians(float(dist_deg))
-    bazim_r = math.radians(bazim)
+    sin_alpha1 = math.sin(alpha1)
+    cos_alpha1 = math.cos(alpha1)
 
-    arg = math.cos(dist_r) * math.cos(slat_r) + math.sin(dist_r) * math.sin(slat_r) * math.cos(bazim_r)
-    arg = max(-1.0, min(1.0, arg))
-    elat_r = math.acos(arg)
+    tan_u1 = (1.0 - _WGS84_F) * math.tan(phi1)
+    cos_u1 = 1.0 / math.sqrt(1.0 + tan_u1 * tan_u1)
+    sin_u1 = tan_u1 * cos_u1
 
-    denom = math.sin(elat_r) * math.sin(slat_r)
-    if abs(denom) < 1e-12:
-        gamma_r = 0.0
-    else:
-        arg2 = (math.cos(dist_r) - math.cos(elat_r) * math.cos(slat_r)) / denom
-        arg2 = max(-1.0, min(1.0, arg2))
-        gamma_r = math.acos(arg2)
+    sigma1 = math.atan2(tan_u1, cos_alpha1)
+    sin_alpha = cos_u1 * sin_alpha1
+    cos_sq_alpha = 1.0 - sin_alpha * sin_alpha
+    u_sq = cos_sq_alpha * (_WGS84_A * _WGS84_A - _WGS84_B * _WGS84_B) / (_WGS84_B * _WGS84_B)
 
-    elat = math.degrees(elat_r)
-    gamma = math.degrees(gamma_r)
-    if invert:
-        gamma = 360.0 - gamma
-    elon = slon + gamma
-    if elon > 360.0:
-        elon -= 360.0
+    big_a = 1.0 + (u_sq / 16384.0) * (4096.0 + u_sq * (-768.0 + u_sq * (320.0 - 175.0 * u_sq)))
+    big_b = (u_sq / 1024.0) * (256.0 + u_sq * (-128.0 + u_sq * (74.0 - 47.0 * u_sq)))
 
-    elat = 90.0 - elat
-    if elon > 180.0:
-        elon -= 360.0
+    sigma = s / (_WGS84_B * big_a)
+    cos_2sigma_m = 0.0
+    sin_sigma = 0.0
+    cos_sigma = 0.0
+    for _ in range(200):
+        cos_2sigma_m = math.cos(2.0 * sigma1 + sigma)
+        sin_sigma = math.sin(sigma)
+        cos_sigma = math.cos(sigma)
+        delta_sigma = big_b * sin_sigma * (
+            cos_2sigma_m
+            + (big_b / 4.0)
+            * (
+                cos_sigma * (-1.0 + 2.0 * cos_2sigma_m * cos_2sigma_m)
+                - (big_b / 6.0)
+                * cos_2sigma_m
+                * (-3.0 + 4.0 * sin_sigma * sin_sigma)
+                * (-3.0 + 4.0 * cos_2sigma_m * cos_2sigma_m)
+            )
+        )
+        sigma_prev = sigma
+        sigma = s / (_WGS84_B * big_a) + delta_sigma
+        if abs(sigma - sigma_prev) <= 1e-12:
+            break
+
+    tmp = sin_u1 * sin_sigma - cos_u1 * cos_sigma * cos_alpha1
+    phi2 = math.atan2(
+        sin_u1 * cos_sigma + cos_u1 * sin_sigma * cos_alpha1,
+        (1.0 - _WGS84_F) * math.sqrt(sin_alpha * sin_alpha + tmp * tmp),
+    )
+    lam = math.atan2(
+        sin_sigma * sin_alpha1,
+        cos_u1 * cos_sigma - sin_u1 * sin_sigma * cos_alpha1,
+    )
+    c_val = (_WGS84_F / 16.0) * cos_sq_alpha * (4.0 + _WGS84_F * (4.0 - 3.0 * cos_sq_alpha))
+    l_diff = lam - (1.0 - c_val) * _WGS84_F * sin_alpha * (
+        sigma + c_val * sin_sigma * (cos_2sigma_m + c_val * cos_sigma * (-1.0 + 2.0 * cos_2sigma_m * cos_2sigma_m))
+    )
+    elat = max(-90.0, min(90.0, math.degrees(phi2)))
+    elon = _normalize_lon(lon1 + math.degrees(l_diff))
     return elat, elon
 
 
 def sphere_diff(lat1_deg: float, lon1_deg: float, lat2_deg: float, lon2_deg: float) -> Tuple[float, float, float]:
-    """Compute (distance_deg, azim_1_to_2_deg, backazim_2_to_1_deg) between two geographic coordinates
-    matching mb_spherediff in earthloc.c.
+    """Compute ``(distance_deg, azim_1_to_2_deg, backazim_2_to_1_deg)`` on the WGS84 ellipsoid
+    using :func:`obspy.geodetics.gps2dist_azimuth` and :func:`obspy.geodetics.kilometer2degrees`.
     """
-    def _one_way(s_lat: float, s_lon: float, e_lat: float, e_lon: float) -> Tuple[float, float]:
-        slat = 90.0 - float(s_lat)
-        elat = 90.0 - float(e_lat)
-        slon = float(s_lon) + 360.0 if s_lon < 0.0 else float(s_lon)
-        elon = float(e_lon) + 360.0 if e_lon < 0.0 else float(e_lon)
+    lat1 = float(lat1_deg)
+    lon1 = float(lon1_deg)
+    lat2 = float(lat2_deg)
+    lon2 = float(lon2_deg)
 
-        gamma = elon - slon
-        if gamma < 0.0:
-            gamma += 360.0
-        invert = gamma > 180.0
-        if invert:
-            gamma = 360.0 - gamma
+    if abs(lat1 + lat2) < 1e-6 and abs(((lon1 - lon2) % 360.0) - 180.0) < 1e-6:
+        return 180.0, 0.0, 0.0
 
-        slat_r = math.radians(slat)
-        elat_r = math.radians(elat)
-        gamma_r = math.radians(gamma)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        dist_m, az_12, az_21 = gps2dist_azimuth(lat1, lon1, lat2, lon2)
 
-        arg = math.cos(elat_r) * math.cos(slat_r) + math.sin(elat_r) * math.sin(slat_r) * math.cos(gamma_r)
-        arg = max(-1.0, min(1.0, arg))
-        dist_r = math.acos(arg)
-        if dist_r < 1e-9:
-            return 0.0, 0.0
+    if dist_m < 1e-3:
+        return 0.0, 0.0, 0.0
 
-        dist_deg = math.degrees(dist_r)
-        if abs(math.sin(slat_r)) < 1e-12:
-            # At North Pole (s_lat=+90), every direction is South (180); at South Pole, North (0)
-            return dist_deg, (180.0 if float(s_lat) >= 0.0 else 0.0)
+    dist_deg = min(180.0, float(kilometer2degrees(dist_m / 1000.0)))
+    if abs(lat1) >= 90.0 - 1e-9:
+        az_12 = 180.0 if lat1 >= 0.0 else 0.0
+    if abs(lat2) >= 90.0 - 1e-9:
+        az_21 = 180.0 if lat2 >= 0.0 else 0.0
 
-        denom = math.sin(slat_r) * math.sin(dist_r)
-        if abs(denom) < 1e-12:
-            baz_r = 0.0
-        else:
-            arg2 = (math.cos(elat_r) - math.cos(slat_r) * math.cos(dist_r)) / denom
-            arg2 = max(-1.0, min(1.0, arg2))
-            baz_r = math.acos(arg2)
-
-        baz_deg = math.degrees(baz_r)
-        if invert:
-            baz_deg = 360.0 - baz_deg
-        return dist_deg, baz_deg % 360.0
-
-    dist_12, az_12 = _one_way(lat1_deg, lon1_deg, lat2_deg, lon2_deg)
-    _, az_21 = _one_way(lat2_deg, lon2_deg, lat1_deg, lon1_deg)
-    return dist_12, az_12, az_21
+    return dist_deg, float(az_12) % 360.0, float(az_21) % 360.0

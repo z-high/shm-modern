@@ -1,5 +1,5 @@
-"""Travel-time table (.TTT) loader, 2D (distance, depth) interpolator, slowness calculator,
-slowness/differential-time distance inversion, and depth-phase solver matching ptusrdef.c.
+"""Travel-time engine backed by ObsPy TauP (IASP91 / AK135 / custom .tvel/.nd)
+with legacy SH .TTT file compatibility for custom tables.
 """
 
 from __future__ import annotations
@@ -8,14 +8,44 @@ from dataclasses import dataclass
 import logging
 import math
 import os
+import tempfile
 from typing import Dict, List, Optional, Tuple
 import warnings
 import numpy as np
+from obspy.taup import TauPyModel
+from obspy.taup.taup_create import build_taup_model
+from scipy.optimize import brentq
 
 from shm_app import SHM_DEFAULT_ROOT
 from shm_app.seismology.geodesy import sphere_add, sphere_diff
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_INPUTS_DIR = os.path.normpath(os.path.join(SHM_DEFAULT_ROOT, "inputs"))
+_DEG_TO_KM = 111.1949266
+_TAUP_MODEL_CACHE: Dict[str, TauPyModel] = {}
+_TAUP_QUERY_CACHE: Dict[Tuple[str, str, float, float], Optional[Tuple[float, float, float]]] = {}
+
+# Mapping from SHM phase names to ObsPy TauP phase lists
+_TAUP_PHASE_ALIASES: Dict[str, Tuple[List[str], Optional[List[str]]]] = {
+    "P": (["p", "P", "Pdiff"], None),
+    "S": (["s", "S", "Sdiff"], None),
+    "Pg": (["p", "Pg"], ["p", "P"]),
+    "Sg": (["s", "Sg"], ["s", "S"]),
+    "PKPdf": (["PKIKP"], None),
+    "pPKPdf": (["pPKIKP"], None),
+    "sPKPdf": (["sPKIKP"], None),
+    "SKSdf": (["SKIKS"], None),
+    "SKSac": (["SKS"], None),
+}
+
+_KNOWN_TAUP_PHASES = frozenset({
+    "P", "S", "pP", "sP", "pS", "sS", "PP", "SS", "PPP", "SSS",
+    "PcP", "ScS", "PcS", "ScP", "PKP", "PKPdf", "PKPab", "PKPbc", "PKiKP",
+    "pPKPdf", "sPKPdf", "SKS", "SKSac", "SKSdf", "SKKS", "SKKP", "PKKP",
+    "Pdiff", "Sdiff", "Pg", "Sg", "Pn", "Sn", "Pb", "Sb",
+    "p", "s", "PKIKP", "SKIKS", "pPKIKP", "sPKIKP",
+})
 
 
 @dataclass
@@ -40,12 +70,10 @@ class TravelTimeTable:
         d_clamped = max(float(self.distances[0]), min(float(self.distances[-1]), float(dist_deg)))
         z_clamped = max(float(self.depths[0]), min(float(self.depths[-1]), float(depth_km)))
 
-        # Find bounding indices in distance
         i1 = int(np.searchsorted(self.distances, d_clamped, side="right"))
         i0 = max(0, min(self.distances.size - 1, i1 - 1))
         i1 = min(self.distances.size - 1, i1)
 
-        # Find bounding indices in depth
         j1 = int(np.searchsorted(self.depths, z_clamped, side="right"))
         j0 = max(0, min(self.depths.size - 1, j1 - 1))
         j1 = min(self.depths.size - 1, j1)
@@ -59,7 +87,6 @@ class TravelTimeTable:
         if not valid:
             return None
 
-        # Replace any invalid corner with nearest valid corner
         fallback = valid[0]
         if t00 <= 0 or math.isnan(t00):
             t00 = fallback
@@ -96,15 +123,7 @@ class TravelTimeTable:
 
 
 def encode_ttt_filename(phase: str) -> str:
-    """Convert phase name into SHM's uppercase .TTT filename convention (lowercase 'c' -> 'VC').
-
-    Examples:
-        'P' -> 'P.TTT'
-        'pP' -> 'VPP.TTT'
-        'sP' -> 'VSP.TTT'
-        'PcP' -> 'PVCVP.TTT'
-        'PKPdf' -> 'PKPVDVF.TTT'
-    """
+    """Convert phase name into SHM's uppercase .TTT filename convention (lowercase 'c' -> 'VC')."""
     out: List[str] = []
     for ch in phase.strip():
         if ch.islower():
@@ -142,7 +161,6 @@ def parse_ttt_file(filepath: str, phase_name: Optional[str] = None) -> TravelTim
     if len(data_lines) < 3 or not data_lines[0].upper().startswith("TTT"):
         raise ValueError(f"Invalid .TTT file header in {filepath}")
 
-    # Tokenize everything after line 0 ("TTT")
     tokens: List[float] = []
     for ln in data_lines[1:]:
         for tok in ln.split():
@@ -188,7 +206,10 @@ def parse_ttt_file(filepath: str, phase_name: Optional[str] = None) -> TravelTim
 
 
 class TravelTimeManager:
-    """Caches and queries all .TTT travel-time tables and .VEL velocity models in SHM."""
+    """Computes 1D seismic travel times and ray parameters using ObsPy TauP
+    (``iasp91``, ``ak135``, or custom ``.tvel``/``.nd`` models), while honoring
+    custom ``.TTT`` table directories when explicitly provided.
+    """
 
     STANDARD_PHASES = [
         "P", "S", "pP", "sP", "pS", "sS", "PP", "SS", "PPP", "SSS",
@@ -197,11 +218,34 @@ class TravelTimeManager:
         "Pg", "Sg", "Pn", "Sn", "Pb", "Sb", "Lg", "Rg",
     ]
 
-    def __init__(self, inputs_dir: Optional[str] = None) -> None:
-        self.inputs_dir = inputs_dir or os.path.join(SHM_DEFAULT_ROOT, "inputs")
+    def __init__(self, inputs_dir: Optional[str] = None, model_name: str = "iasp91") -> None:
+        self.inputs_dir = inputs_dir or _DEFAULT_INPUTS_DIR
+        self._custom_ttt_only = inputs_dir is not None and os.path.normpath(inputs_dir) != _DEFAULT_INPUTS_DIR
+        self.model_name = model_name
+        self._taup_model: Optional[TauPyModel] = None
+        self._taup_cache: Dict[Tuple[str, float, float], Optional[Tuple[float, float]]] = {}
         self._cache: Dict[str, TravelTimeTable] = {}
         self._dir_map: Dict[str, str] = {}
         self._scan_directory()
+        if not self._custom_ttt_only:
+            self.set_model(model_name)
+
+    def set_model(self, model_name_or_path: str) -> None:
+        """Select a TauP velocity model (e.g. ``'iasp91'``, ``'ak135'``, or ``.tvel``/``.nd`` path)."""
+        target = model_name_or_path
+        if os.path.isfile(model_name_or_path) and model_name_or_path.lower().endswith((".tvel", ".nd")):
+            cache_dir = os.path.join(tempfile.gettempdir(), "shm_taup_models")
+            os.makedirs(cache_dir, exist_ok=True)
+            build_taup_model(model_name_or_path, output_folder=cache_dir, verbose=False)
+            stem = os.path.splitext(os.path.basename(model_name_or_path))[0]
+            target = os.path.join(cache_dir, f"{stem}.npz")
+        self.model_name = model_name_or_path
+        self._taup_model_key = target
+        if target not in _TAUP_MODEL_CACHE:
+            _TAUP_MODEL_CACHE[target] = TauPyModel(model=target)
+        self._taup_model = _TAUP_MODEL_CACHE[target]
+        self._taup_cache = _TAUP_QUERY_CACHE
+        self._custom_ttt_only = False
 
     def _scan_directory(self) -> None:
         if not os.path.isdir(self.inputs_dir):
@@ -211,8 +255,14 @@ class TravelTimeManager:
                 self._dir_map[fn.upper()] = os.path.join(self.inputs_dir, fn)
 
     def available_phases(self) -> List[str]:
+        if not self._custom_ttt_only:
+            ordered = list(self.STANDARD_PHASES)
+            for fn in sorted(self._dir_map.keys()):
+                p = decode_ttt_filename(fn)
+                if p not in ordered:
+                    ordered.append(p)
+            return ordered
         phases = [decode_ttt_filename(fn) for fn in sorted(self._dir_map.keys())]
-        # Ensure standard phases are listed first
         ordered = [p for p in self.STANDARD_PHASES if p in phases or self._resolve_path(p) is not None]
         for p in phases:
             if p not in ordered:
@@ -223,7 +273,6 @@ class TravelTimeManager:
         enc = encode_ttt_filename(phase).upper()
         if enc in self._dir_map:
             return self._dir_map[enc]
-        # Aliases: e.g. 'P' -> 'P+Pdiff.TTT' / 'P-PURE.TTT', 'S' -> 'S+Sdiff.TTT' / 'S-PURE.TTT'
         aliases = {
             "P": ["P.TTT", "P+PN+PDIFF.TTT", "P+PDIFF.TTT", "P-PURE.TTT", "P+PVDVI.TTT"],
             "S": ["S.TTT", "S+SDIFF.TTT", "S-PURE.TTT"],
@@ -251,95 +300,171 @@ class TravelTimeManager:
                 return None
         return None
 
+    def _taup_query(self, phase: str, dist_deg: float, depth_km: float) -> Optional[Tuple[float, float, float]]:
+        """Query ObsPy TauPyModel with caching; returns ``(time_s, ray_param_s_deg, takeoff_angle_deg)``."""
+        if self._taup_model is None:
+            return None
+        ph = phase.strip()
+        if not ph or ph not in _KNOWN_TAUP_PHASES:
+            return None
+
+        d_val = float(dist_deg)
+        z_val = max(0.0, float(depth_km))
+        if d_val < 0.0 or d_val > 180.0:
+            return None
+
+        key = (self._taup_model_key, ph, round(d_val, 4), round(z_val, 2))
+        if key in self._taup_cache:
+            return self._taup_cache[key]
+
+        res: Optional[Tuple[float, float, float]] = None
+        try:
+            if ph in ("PKPab", "PKPbc"):
+                arrs = self._taup_model.get_travel_times(
+                    source_depth_in_km=z_val, distance_in_degree=d_val, phase_list=["PKP"]
+                )
+                if arrs:
+                    # PKPab has higher ray parameter (>= 3.3 s/deg) / later arrival; PKPbc has lower ray parameter
+                    sorted_rp = sorted(arrs, key=lambda a: float(a.ray_param_sec_degree))
+                    chosen = sorted_rp[-1] if ph == "PKPab" else sorted_rp[0]
+                    res = (
+                        float(chosen.time),
+                        abs(float(chosen.ray_param_sec_degree)),
+                        float(chosen.takeoff_angle),
+                    )
+            else:
+                primary, fallback = _TAUP_PHASE_ALIASES.get(ph, ([ph], None))
+                arrs = self._taup_model.get_travel_times(
+                    source_depth_in_km=z_val, distance_in_degree=d_val, phase_list=primary
+                )
+                if not arrs and fallback:
+                    arrs = self._taup_model.get_travel_times(
+                        source_depth_in_km=z_val, distance_in_degree=d_val, phase_list=fallback
+                    )
+                if arrs:
+                    first = min(arrs, key=lambda a: float(a.time))
+                    res = (
+                        float(first.time),
+                        abs(float(first.ray_param_sec_degree)),
+                        float(first.takeoff_angle),
+                    )
+        except Exception:
+            res = None
+
+        if len(self._taup_cache) > 65536:
+            self._taup_cache.clear()
+        self._taup_cache[key] = res
+        return res
+
     def travel_time(self, phase: str, dist_deg: float, depth_km: float = 33.0) -> Optional[float]:
-        """Return travel time in seconds for phase at (dist_deg, depth_km)."""
-        # Local crustal phases Pg, Sg, Pn, Sn fallback if outside or missing table
+        ph = phase.strip()
+        if self._custom_ttt_only:
+            tbl = self.get_table(phase)
+            if tbl is not None:
+                t = tbl.travel_time(dist_deg, depth_km)
+                if t is not None:
+                    return t
+            if ph == "P" and dist_deg > 98.0:
+                pdiff_tbl = self.get_table("Pdiff")
+                if pdiff_tbl is not None:
+                    return pdiff_tbl.travel_time(dist_deg, depth_km)
+                return None
+            if ph == "S" and dist_deg > 98.0:
+                sdiff_tbl = self.get_table("Sdiff")
+                if sdiff_tbl is not None:
+                    return sdiff_tbl.travel_time(dist_deg, depth_km)
+                return None
+            return None
+
+        res = self._taup_query(ph, dist_deg, depth_km)
+        if res is not None:
+            return res[0]
+
+        # Guided / surface wave fallback (not modeled by 1D body-wave TauP)
+        dist_km = max(0.0, float(dist_deg)) * _DEG_TO_KM
+        hypo_km = math.hypot(dist_km, max(0.0, float(depth_km)))
+        if ph == "Lg" and dist_deg <= 30.0:
+            return hypo_km / 3.50
+        if ph == "Rg" and dist_deg <= 30.0:
+            return dist_km / 3.05
+
         tbl = self.get_table(phase)
         if tbl is not None:
-            t = tbl.travel_time(dist_deg, depth_km)
-            if t is not None:
-                return t
-        p_up = phase.strip()
-        if p_up == "P" and dist_deg > 98.0:
-            pdiff_tbl = self.get_table("Pdiff")
-            if pdiff_tbl is not None:
-                t_diff = pdiff_tbl.travel_time(dist_deg, depth_km)
-                if t_diff is not None:
-                    return t_diff
-            return None
-        if p_up == "S" and dist_deg > 98.0:
-            sdiff_tbl = self.get_table("Sdiff")
-            if sdiff_tbl is not None:
-                t_diff = sdiff_tbl.travel_time(dist_deg, depth_km)
-                if t_diff is not None:
-                    return t_diff
-            return None
-        # Analytic regional/local fallback for Pg, Sg, Pn, Sn, Lg (strictly local/regional distances)
-        dist_km = dist_deg * 111.1949266
-        hypo_km = math.hypot(dist_km, max(0.0, depth_km))
-        if p_up in ("Pg", "P") and dist_deg <= 20.0:
-            return hypo_km / 5.85
-        if p_up in ("Sg", "S") and dist_deg <= 20.0:
-            return hypo_km / 3.46
-        if p_up == "Pn" and dist_deg <= 20.0:
-            return 6.8 + dist_km / 8.04
-        if p_up == "Sn" and dist_deg <= 20.0:
-            return 11.5 + dist_km / 4.48
-        if p_up == "Lg" and dist_deg <= 30.0:
-            return hypo_km / 3.50
-        if p_up == "Rg" and dist_deg <= 30.0:
-            return dist_km / 3.05
+            return tbl.travel_time(dist_deg, depth_km)
         return None
 
     def slowness(self, phase: str, dist_deg: float, depth_km: float = 33.0) -> Optional[float]:
         """Return horizontal slowness p (s/deg) for phase at (dist_deg, depth_km)."""
+        ph = phase.strip()
+        if self._custom_ttt_only:
+            tbl = self.get_table(phase)
+            if tbl is not None:
+                return tbl.slowness(dist_deg, depth_km)
+            return None
+
+        res = self._taup_query(ph, dist_deg, depth_km)
+        if res is not None:
+            return res[1]
+
+        if ph == "Lg" and dist_deg <= 30.0:
+            return _DEG_TO_KM / 3.50
+        if ph == "Rg" and dist_deg <= 30.0:
+            return _DEG_TO_KM / 3.05
+
         tbl = self.get_table(phase)
         if tbl is not None:
-            s = tbl.slowness(dist_deg, depth_km)
-            if s is not None:
-                return s
-        p_up = phase.strip()
-        if p_up == "Pg":
-            return 111.195 / 5.85
-        if p_up == "Sg":
-            return 111.195 / 3.46
-        if p_up == "Pn":
-            return 111.195 / 8.04
-        if p_up == "Sn":
-            return 111.195 / 4.48
+            return tbl.slowness(dist_deg, depth_km)
+        return None
+
+    def takeoff_angle(self, phase: str, dist_deg: float, depth_km: float = 33.0) -> Optional[float]:
+        """Return ray takeoff angle in degrees (0=down, 90=horizontal, 180=up) via ObsPy TauP."""
+        if self._custom_ttt_only:
+            return None
+        res = self._taup_query(phase.strip(), dist_deg, depth_km)
+        if res is not None:
+            return res[2]
         return None
 
     def distance_from_slowness(self, phase: str, slowness_s_deg: float, depth_km: float = 33.0) -> Optional[float]:
-        """Invert slowness p(Delta, h) = slowness_s_deg for epicentral distance Delta (deg) matching pt_distance."""
-        tbl = self.get_table(phase) or self.get_table("P")
-        if tbl is None:
-            return None
+        """Invert slowness p(Delta, h) = slowness_s_deg for epicentral distance Delta (deg)."""
+        if self._custom_ttt_only:
+            tbl = self.get_table(phase) or self.get_table("P")
+            if tbl is None:
+                return None
+            span = float(tbl.max_dist) - float(tbl.min_dist)
+            if span <= 0.0:
+                return float(tbl.min_dist) if tbl.distances.size > 0 else None
+            margin = min(0.5, 0.1 * span)
+            d_lo = float(tbl.min_dist) + margin
+            d_hi = float(tbl.max_dist) - margin
+            if d_hi <= d_lo:
+                d_lo, d_hi = float(tbl.min_dist), float(tbl.max_dist)
+            dists = np.linspace(d_lo, d_hi, 120)
+            slows = [(float(d), s) for d in dists if (s := tbl.slowness(float(d), depth_km)) is not None and s > 0]
+        else:
+            ph = phase.strip()
+            d_lo, d_hi = (1.0, 98.0) if ph in ("P", "S") else (1.0, 175.0)
+            dists = np.linspace(d_lo, d_hi, 80)
+            slows = [(float(d), s) for d in dists if (s := self.slowness(ph, float(d), depth_km)) is not None and s > 0]
 
-        span = float(tbl.max_dist) - float(tbl.min_dist)
-        if span <= 0.0:
-            return float(tbl.min_dist) if tbl.distances.size > 0 else None
-        margin = min(0.5, 0.1 * span)
-        d_lo = float(tbl.min_dist) + margin
-        d_hi = float(tbl.max_dist) - margin
-        if d_hi <= d_lo:
-            d_lo, d_hi = float(tbl.min_dist), float(tbl.max_dist)
-
-        dists = np.linspace(d_lo, d_hi, 360)
-        slows: List[Tuple[float, float]] = []
-        for d in dists:
-            s = tbl.slowness(float(d), depth_km)
-            if s is not None and s > 0:
-                slows.append((float(d), s))
         if not slows:
             return None
 
-        # Find best matching distance where slowness crosses slowness_s_deg (or closest extremum)
         best_d = slows[0][0]
         best_diff = abs(slows[0][1] - slowness_s_deg)
         for i in range(len(slows) - 1):
             d0, s0 = slows[i]
             d1, s1 = slows[i + 1]
             if (s0 - slowness_s_deg) * (s1 - slowness_s_deg) <= 0.0 and s0 != s1:
+                if not self._custom_ttt_only:
+                    try:
+                        def _fn(d_val: float) -> float:
+                            sv = self.slowness(phase, d_val, depth_km)
+                            return (sv if sv is not None else s0) - slowness_s_deg
+
+                        return float(brentq(_fn, d0, d1, xtol=1e-3, maxiter=24))
+                    except Exception:
+                        pass
                 frac = (slowness_s_deg - s0) / (s1 - s0)
                 return d0 + frac * (d1 - d0)
             if abs(s1 - slowness_s_deg) < best_diff:
@@ -356,7 +481,7 @@ class TravelTimeManager:
     ) -> Optional[float]:
         """Solve T(phase2, Delta, h) - T(phase1, Delta, h) = |dt_observed| for distance Delta (deg)."""
         dt_abs = abs(dt_observed)
-        d_grid = np.linspace(0.5, 165.0, 660)
+        d_grid = np.linspace(0.5, 165.0, 90)
         pairs: List[Tuple[float, float]] = []
         for d in d_grid:
             t1 = self.travel_time(phase1, float(d), depth_km)
@@ -372,7 +497,15 @@ class TravelTimeManager:
             d0, v0 = pairs[i]
             d1, v1 = pairs[i + 1]
             if (v0 - dt_abs) * (v1 - dt_abs) <= 0.0 and v1 != v0:
-                return d0 + (dt_abs - v0) / (v1 - v0) * (d1 - d0)
+                try:
+                    def _diff_fn(d_val: float) -> float:
+                        t1 = self.travel_time(phase1, d_val, depth_km)
+                        t2 = self.travel_time(phase2, d_val, depth_km)
+                        return abs(t2 - t1) - dt_abs if (t1 is not None and t2 is not None) else (v0 - dt_abs)
+
+                    return float(brentq(_diff_fn, d0, d1, xtol=1e-3, maxiter=24))
+                except Exception:
+                    return d0 + (dt_abs - v0) / (v1 - v0) * (d1 - d0)
 
         best = min(pairs, key=lambda item: abs(item[1] - dt_abs))
         return best[0]
@@ -384,11 +517,12 @@ class TravelTimeManager:
         dt_observed: float,
         dist_deg: float,
     ) -> Tuple[Optional[float], Optional[float]]:
-        """Solve T(depth_phase, dist_deg, h) - T(main_phase, dist_deg, h) = |dt_observed| for depth h (km)
-        matching pt_depth in ptusrdef.c. Returns (depth_km, depth_error_km).
-        """
+        """Solve T(depth_phase, dist_deg, h) - T(main_phase, dist_deg, h) = |dt_observed| for depth h (km)."""
         dt_abs = abs(dt_observed)
-        z_grid = np.linspace(0.0, 700.0, 281)
+        if dt_abs <= 0.0 or dist_deg <= 0.0:
+            return None, None
+
+        z_grid = np.linspace(0.0, 700.0, 57)
         pairs: List[Tuple[float, float]] = []
         for z in z_grid:
             t_m = self.travel_time(main_phase, dist_deg, float(z))
@@ -404,8 +538,16 @@ class TravelTimeManager:
             z1, v1 = pairs[i + 1]
             if (v0 - dt_abs) * (v1 - dt_abs) <= 0.0 and v1 != v0:
                 slope = abs((z1 - z0) / (v1 - v0))
-                z_fit = z0 + (dt_abs - v0) / (v1 - v0) * (z1 - z0)
-                return z_fit, slope * 0.5
+                try:
+                    def _z_fn(z_val: float) -> float:
+                        tm = self.travel_time(main_phase, dist_deg, z_val)
+                        td = self.travel_time(depth_phase, dist_deg, z_val)
+                        return (td - tm) - dt_abs if (tm is not None and td is not None) else (v0 - dt_abs)
+
+                    z_fit = float(brentq(_z_fn, z0, z1, xtol=1e-2, maxiter=24))
+                except Exception:
+                    z_fit = z0 + (dt_abs - v0) / (v1 - v0) * (z1 - z0)
+                return z_fit, max(0.1, slope * 0.5)
 
         best = min(pairs, key=lambda item: abs(item[1] - dt_abs))
         return best[0], 5.0

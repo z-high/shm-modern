@@ -22,8 +22,8 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
-from PyQt6.QtCore import QPointF, Qt, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QColor, QFont
+from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -39,7 +39,6 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QSplitter,
     QTabWidget,
     QTableWidget,
@@ -50,9 +49,7 @@ from PyQt6.QtWidgets import (
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.collections import LineCollection
-from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
-from matplotlib.patches import Circle
 
 from shm_app.core.fit_bridge import FitDiagnosticBridge
 from shm_app.gui.help_texts import register_tutorial_help
@@ -66,7 +63,13 @@ from shm_app.core.fit_models import (
     ParameterUncertainty,
     ResidualEntry,
 )
-from shm_app.seismology.focal_mechanism import compute_beachball_contours, project_schmidt
+
+
+_FIT_GROUPBOX_STYLE = (
+    "QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; "
+    "border-radius: 5px; margin-top: 10px; padding-top: 14px; } "
+    "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 5px; }"
+)
 
 
 class KPICard(QFrame):
@@ -237,7 +240,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         self.btn_recompute.clicked.connect(self._on_recompute_clicked)
         tb_layout.addWidget(self.btn_recompute)
 
-        self.btn_adopt = QPushButton("Adopt to Parameter Box")
+        self.btn_adopt = QPushButton("Adopt to Event Parameters")
         self.btn_adopt.setStyleSheet(
             "QPushButton { background-color: #1b4d2e; color: #e6ffed; border: 1px solid #3fb950; "
             "border-radius: 4px; padding: 4px 12px; font-weight: bold; } "
@@ -273,7 +276,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         register_tutorial_help(self.chk_auto_refit, "Auto-Refit", "fit_auto_refit", "", "Automatically recompute inversion on table edit")
         register_tutorial_help(self.btn_deactivate_outliers, "Deactivate Outliers", "fit_deactivate_outliers", "", "Uncheck >3-sigma outlier rows and re-fit")
         register_tutorial_help(self.btn_recompute, "Recompute Inversion", "fit_recompute", "", "Recompute active fit domain")
-        register_tutorial_help(self.btn_adopt, "Adopt to Parameter Box", "fit_adopt", "", "Adopt solution parameters to the workspace")
+        register_tutorial_help(self.btn_adopt, "Adopt to Event Parameters", "fit_adopt", "", "Adopt solution parameters to the workspace")
         register_tutorial_help(self.btn_export_csv, "Export Residuals (CSV)", "fit_export_csv", "", "Export observation residuals to CSV")
         register_tutorial_help(self.btn_export_png, "Export Plot (PNG)", "fit_export_png", "", "Export active diagnostic plot as PNG")
 
@@ -365,7 +368,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
 
         # Left Column: Parameter Uncertainties and Stats
         left_box = QGroupBox("Inverted Model Parameters && Uncertainties")
-        left_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        left_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         left_layout = QVBoxLayout(left_box)
 
         self.table_params = QTableWidget(0, 4)
@@ -383,7 +386,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
 
         # Right Column: Correlation Matrix Heatmap
         right_box = QGroupBox("Parameter Correlation Matrix")
-        right_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        right_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         right_layout = QVBoxLayout(right_box)
 
         self.fig_corr = Figure(figsize=(4, 3), facecolor="#0d1117")
@@ -414,7 +417,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
 
         # Canvas 1: Residual Scatter vs Distance & Azimuth
         scatter_box = QGroupBox("Arrival Residuals vs Distance && Azimuth")
-        scatter_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        scatter_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         scatter_layout = QVBoxLayout(scatter_box)
         self.fig_scatter = Figure(figsize=(5, 3), facecolor="#0d1117")
         self.canvas_scatter = FigureCanvas(self.fig_scatter)
@@ -424,7 +427,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
 
         # Canvas 2: 95% Confidence Error Ellipse
         ellipse_box = QGroupBox("Horizontal 95% Confidence Error Ellipse")
-        ellipse_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        ellipse_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         ellipse_layout = QVBoxLayout(ellipse_box)
         self.fig_ellipse = Figure(figsize=(3, 3), facecolor="#0d1117")
         self.canvas_ellipse = FigureCanvas(self.fig_ellipse)
@@ -436,7 +439,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
 
         # Bottom Section: Interactive Station Residual Table
         bot_box = QGroupBox("Interactive Station Residuals (Toggle Checkbox / Adjust Weight to Re-Fit)")
-        bot_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        bot_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         bot_layout = QVBoxLayout(bot_box)
 
         self.table_residuals = QTableWidget(0, 11)
@@ -483,7 +486,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout.setContentsMargins(6, 6, 6, 6)
 
         left_box = QGroupBox("2D Slowness Grid && Array Response Function (ARF)")
-        left_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        left_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         l_layout = QVBoxLayout(left_box)
         self.fig_fk = Figure(figsize=(4, 3), facecolor="#0d1117")
         self.canvas_fk = FigureCanvas(self.fig_fk)
@@ -491,7 +494,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout.addWidget(left_box, 1)
 
         right_box = QGroupBox("Channel Beam Residuals r_m(t) && Coherence CC")
-        right_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        right_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         r_layout = QVBoxLayout(right_box)
         self.fig_beam_res = Figure(figsize=(4, 3), facecolor="#0d1117")
         self.canvas_beam_res = FigureCanvas(self.fig_beam_res)
@@ -510,7 +513,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout.setContentsMargins(6, 6, 6, 6)
 
         left_box = QGroupBox("Displacement Spectrum && Brune ω⁻² Fit")
-        left_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        left_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         l_layout = QVBoxLayout(left_box)
         self.fig_spec = Figure(figsize=(4, 3), facecolor="#0d1117")
         self.canvas_spec = FigureCanvas(self.fig_spec)
@@ -518,7 +521,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout.addWidget(left_box, 1)
 
         right_box = QGroupBox("2D Misfit Surface && Source Parameters")
-        right_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        right_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         r_layout = QVBoxLayout(right_box)
         self.fig_misfit = Figure(figsize=(4, 3), facecolor="#0d1117")
         self.canvas_misfit = FigureCanvas(self.fig_misfit)
@@ -540,17 +543,26 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout = QHBoxLayout(tab)
         layout.setContentsMargins(6, 6, 6, 6)
 
-        left_box = QGroupBox("Particle Motion Hodograms (Green -> Red Time Gradient)")
-        left_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
-        l_layout = QVBoxLayout(left_box)
+        self._tab5_left_box = QGroupBox("Particle Motion Hodograms (Green -> Red Time Gradient)")
+        self._tab5_left_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
+        l_layout = QVBoxLayout(self._tab5_left_box)
         self.fig_pol = Figure(figsize=(4.5, 3), facecolor="#0d1117")
         self.canvas_pol = FigureCanvas(self.fig_pol)
         l_layout.addWidget(self.canvas_pol)
-        layout.addWidget(left_box, 3)
+        self.lbl_fm_details = QLabel("")
+        self.lbl_fm_details.setStyleSheet(
+            "color: #e6edf3; font-family: Monospace; font-size: 11px; padding: 6px; "
+            "background-color: #0d1117; border: 1px solid #21262d; border-radius: 4px;"
+        )
+        self.lbl_fm_details.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.lbl_fm_details.setWordWrap(False)
+        self.lbl_fm_details.setVisible(False)
+        l_layout.addWidget(self.lbl_fm_details, 1)
+        layout.addWidget(self._tab5_left_box, 1)
 
-        right_box = QGroupBox("Polarization Metrics, Confidence Cones && Beachball")
-        right_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
-        r_layout = QVBoxLayout(right_box)
+        self._tab5_right_box = QGroupBox("Polarization Metrics, Confidence Cones && Beachball")
+        self._tab5_right_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
+        r_layout = QVBoxLayout(self._tab5_right_box)
         self.lbl_pol_metrics = QLabel(
             "Backazimuth (BAZ): --\nIncidence Angle: --\nRectilinearity: --\nPlanarity: --\n"
             "Trajectory RMS: --\nConfidence Cones (σ_θ, σ_φ): --"
@@ -567,7 +579,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         self.lbl_fm_summary.setStyleSheet("color: #8b949e; font-family: Monospace; font-size: 11px;")
         r_layout.addWidget(self.lbl_fm_summary)
 
-        layout.addWidget(right_box, 2)
+        layout.addWidget(self._tab5_right_box, 1)
         self.tabs.addTab(tab, "Polarization && FM")
 
     # ------------------------------------------------------------------
@@ -580,7 +592,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout.setContentsMargins(6, 6, 6, 6)
 
         left_box = QGroupBox("Instrument Transfer Function |H(f)| && Dispersion")
-        left_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        left_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         l_layout = QVBoxLayout(left_box)
         self.fig_rest = Figure(figsize=(4, 3), facecolor="#0d1117")
         self.canvas_rest = FigureCanvas(self.fig_rest)
@@ -588,7 +600,7 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
         layout.addWidget(left_box, 1)
 
         right_box = QGroupBox("Deconvolution, SNR && Receiver Function Fit")
-        right_box.setStyleSheet("QGroupBox { color: #58a6ff; font-weight: bold; border: 1px solid #30363d; }")
+        right_box.setStyleSheet(_FIT_GROUPBOX_STYLE)
         r_layout = QVBoxLayout(right_box)
         self.fig_rf = Figure(figsize=(4, 3), facecolor="#0d1117")
         self.canvas_rf = FigureCanvas(self.fig_rf)
@@ -713,12 +725,12 @@ class FitDiagnosticWindow(_FitDialogPlotsMixin, QDockWidget):
             if self.current_result.fit_type == FitType.FOCAL_MECHANISM:
                 self.btn_adopt.setToolTip("Adopt the solved double-couple focal mechanism into the workspace.")
             else:
-                self.btn_adopt.setToolTip("Adopt the inverted hypocenter, depth, origin, and ellipse into Parameter Box.")
+                self.btn_adopt.setToolTip("Adopt the inverted hypocenter, depth, origin, and ellipse into Event Parameters.")
         else:
             dom_lbl = getattr(self.current_result.fit_type, "value", str(self.current_result.fit_type))
             self.btn_adopt.setEnabled(False)
             self.btn_adopt.setToolTip(
-                f"Adopt to Parameter Box is only supported for Location and Focal Mechanism fits (not {dom_lbl})."
+                f"Adopt to Event Parameters is only supported for Location and Focal Mechanism fits (not {dom_lbl})."
             )
 
     def _on_tab_changed(self, idx: int) -> None:

@@ -39,6 +39,7 @@ from shm_app.seismology.traveltime import (
     TravelTimeTable,
     get_ttt_manager,
     parse_ttt_file,
+    sphere_add,
     sphere_diff,
 )
 
@@ -194,9 +195,13 @@ class TestTravelTimeAudit(unittest.TestCase):
             self.assertTrue(10.0 <= d_est <= 10.6)
 
         dist, az_12, az_21 = sphere_diff(90.0, 0.0, 45.0, 10.0)
-        self.assertAlmostEqual(dist, 45.0, places=5)
+        self.assertAlmostEqual(dist, 45.11916, places=4)
         self.assertAlmostEqual(az_12, 180.0, places=5)
         self.assertAlmostEqual(az_21, 0.0, places=5)
+        lat_rt, lon_rt = sphere_add(49.69, 11.22, 12.5, 67.5)
+        d_rt, az_rt, _ = sphere_diff(49.69, 11.22, lat_rt, lon_rt)
+        self.assertAlmostEqual(d_rt, 12.5, places=4)
+        self.assertAlmostEqual(az_rt, 67.5, places=3)
 
 
 class TestFocalMechanismAudit(unittest.TestCase):

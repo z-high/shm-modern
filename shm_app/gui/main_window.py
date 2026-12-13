@@ -36,7 +36,6 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QScrollBar,
     QSlider,
-    QSplitter,
     QStatusBar,
     QTextEdit,
     QVBoxLayout,
@@ -78,7 +77,7 @@ from shm_app.gui.main_window_utils import (
 )
 from shm_app.gui.main_window_workers import _RecomputeFitWorker
 from shm_app.gui.panels import ParameterBoxPanel, PhaseDialogPanel
-from shm_app.gui.ui_helpers import apply_c_locale, get_dark_stylesheet
+from shm_app.gui.ui_helpers import apply_c_locale, get_app_icon, get_dark_stylesheet
 from shm_app.gui.waveform_canvases import MagnifierCanvas, MainTraceCanvas
 from shm_app.interpreter.sh_engine import SHCommandEngine
 from shm_app.io.gse import read_gse_file
@@ -159,6 +158,12 @@ class SHMMainWindow(
         )
 
         self.setWindowTitle("SHM-Modern — SeismicHandler")
+        app_icon = get_app_icon()
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
+            qapp = QApplication.instance()
+            if qapp is not None and qapp.windowIcon().isNull():
+                qapp.setWindowIcon(app_icon)
         self.resize(1380, 860)
         self._apply_dark_stylesheet()
 
@@ -322,13 +327,13 @@ class SHMMainWindow(
         )
 
         # Right Dock: Phase Dialog Panel (wrapped in QScrollArea so height can shrink <= 800 px)
-        self.phase_dock = QDockWidget("Phase Picking Box", self)
+        self.phase_dock = QDockWidget("Phase Picking", self)
         self.phase_panel = PhaseDialogPanel(self)
         self.phase_dock.setWidget(self._wrap_dock_scroll(self.phase_panel))
         install_qgis_title_bar(self.phase_dock, "dock_phase")
 
-        # Right Dock: Parameter Box Panel (wrapped in QScrollArea so height can shrink <= 800 px)
-        self.param_dock = QDockWidget("Analysis Parameter Box", self)
+        # Right Dock: Event Parameters Panel (wrapped in QScrollArea so height can shrink <= 800 px)
+        self.param_dock = QDockWidget("Event Parameters", self)
         self.param_panel = ParameterBoxPanel(self.engine.param_sets, self, config=self.config)
         self.param_dock.setWidget(self._wrap_dock_scroll(self.param_panel))
         install_qgis_title_bar(self.param_dock, "dock_param")
@@ -423,6 +428,7 @@ class SHMMainWindow(
         self.main_canvas.cursorMoved.connect(self._on_cursor_moved)
         self.main_canvas.cursorModeCycled.connect(self._on_cursor_mode_cycled)
         self.main_canvas.mlWindowSelected.connect(self._on_ml_window_selected)
+        self.main_canvas.mlWindowDeleteRequested.connect(self._on_ml_window_delete_requested)
         self.main_canvas.mlPickModeChanged.connect(self._on_canvas_ml_mode_changed)
 
         self.mag_canvas.pickPlaced.connect(self._on_magnifier_pick_placed)
@@ -1199,6 +1205,20 @@ class SHMMainWindow(
             act.setChecked(True)
             act.blockSignals(False)
 
+    def action_toggle_show_theo_phases(self, enabled: bool) -> None:
+        self.main_canvas.set_show_theo_phases(bool(enabled))
+        self.status_bar.showMessage(
+            "Theoretical phases visible." if enabled else "Theoretical phases hidden.",
+            3000,
+        )
+
+    def action_toggle_color_by_component(self, enabled: bool) -> None:
+        self.main_canvas.set_color_by_component(bool(enabled))
+        self.status_bar.showMessage(
+            "Component color coding ON (Z: blue, N: teal, E: violet)." if enabled else "Component color coding OFF.",
+            3000,
+        )
+
     def action_set_norm_mode(self, mode: str) -> None:
         if mode not in ("A", "C", "AW", "SW"):
             return
@@ -1267,7 +1287,7 @@ class SHMMainWindow(
         if target_missing:
             msg = (
                 f"Sample dataset '{name}' is not available (not found: {missing_desc}). "
-                "Example datasets are external to shm-modern; set SHM_ROOT to an SHM directory "
+                "Check bundled sh/data-examples/ or set SHM_ROOT to a directory "
                 "containing data-examples/, or use Tools -> Create Synthetic Test Waveforms..."
             )
             self._append_console_log(msg)
@@ -1331,6 +1351,7 @@ class SHMMainWindow(
         else:
             self.engine.traces = list(traces)
             self._register_unfiltered_traces(traces, replace=True, overwrite_existing=True)
+        self.engine.normalize_component_order()
         self.refresh_views(reset_time=not append_mode)
         self._append_console_log(log_msg)
         self.status_bar.showMessage(log_msg, 6000)

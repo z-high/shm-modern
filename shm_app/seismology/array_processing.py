@@ -5,8 +5,14 @@ from __future__ import annotations
 import logging
 import math
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
-import warnings
 import numpy as np
+from obspy import Stream as ObsPyStream
+from obspy import Trace as ObsPyTrace
+from obspy import UTCDateTime
+from obspy.core.util import AttribDict
+from obspy.signal.array_analysis import array_processing as obspy_array_processing
+from obspy.signal.array_analysis import array_transff_wavenumber
+from scipy import linalg as scipy_linalg
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +33,6 @@ from shm_app.seismology.diagnostics import (
     compute_mad,
     compute_reduced_chi2,
     compute_rmse,
-    compute_robust_sigma,
 )
 
 DEG_TO_KM = 111.1949266
@@ -108,8 +113,9 @@ def plane_wave_locate(
         if abs(det) < 1e-10:
             raise ValueError("Collinear array stations (zero determinant in mt_locate)")
 
-        sx = (tx * ayy - ty * axy) / det
-        sy = (ty * axx - tx * axy) / det
+        sol, _, _, _ = scipy_linalg.lstsq(np.column_stack([xc, yc]), tc_work)
+        sx = float(sol[0])
+        sy = float(sol[1])
 
     # Backazimuth points FROM array TOWARD source (opposite propagation vector (sx, sy))
     if sy == 0.0:
@@ -528,9 +534,11 @@ def compute_fk_analysis(
     progress_callback: Optional[Callable[[int, int], bool]] = None,
     calib_table: Optional[SlownessCalibrationTable] = None,
     apply_calibration: Optional[bool] = None,
+    method: str = "bf",
 ) -> Dict[str, Any]:
-    """Wideband coherent Frequency-Wavenumber (FK) analysis with 9-point 2D quadratic sub-grid
-    peak interpolation matching fkwid.c.
+    """Wideband coherent Frequency-Wavenumber (FK) / Capon analysis backed by
+    ``obspy.signal.array_analysis.array_processing`` with 9-point 2D quadratic
+    sub-grid peak interpolation matching fkwid.c.
     """
     if len(traces) < 3:
         raise ValueError("FK analysis requires at least 3 array traces")
@@ -538,8 +546,8 @@ def compute_fk_analysis(
     cfg = config or get_config()
     stations = [t.station for t in traces]
     rel_coords = cfg.relative_xy_km(stations, ref_station="CENTRE")
-    x_deg = np.array([c[0] / DEG_TO_KM for c in rel_coords], dtype=np.float64)
-    y_deg = np.array([c[1] / DEG_TO_KM for c in rel_coords], dtype=np.float64)
+    x_km = np.array([c[0] for c in rel_coords], dtype=np.float64)
+    y_km = np.array([c[1] for c in rel_coords], dtype=np.float64)
 
     # Align all traces onto a common time grid (accounting for staggered start_epoch and delta)
     norm_traces: List[Trace] = []
@@ -575,49 +583,92 @@ def compute_fk_analysis(
         aligned_segs = aligned
 
     segs: List[np.ndarray] = [s - np.mean(s) for s in aligned_segs]
-
     mat_data = np.vstack(segs)  # (M, L)
-    m_stat, l_samps = mat_data.shape
-    nfft = 1
-    while nfft < l_samps:
-        nfft <<= 1
+    _, l_samps = mat_data.shape
 
-    specs = np.fft.rfft(mat_data, n=nfft, axis=1)  # (M, nfft//2 + 1)
-    freqs = np.fft.rfftfreq(nfft, d=dt)
-    f_mask = (freqs >= min(f_lo, f_hi)) & (freqs <= max(f_lo, f_hi)) & (freqs > 0)
-    if not np.any(f_mask):
-        f_mask = freqs > 0
-
-    F_sub = specs[:, f_mask]  # (M, K)
-    omega_sub = 2.0 * math.pi * freqs[f_mask]  # (K,)
-    total_energy = float(np.sum(np.abs(F_sub) ** 2))
-    if total_energy <= 1e-30:
-        total_energy = 1.0
+    if progress_callback is not None:
+        if not progress_callback(0, 1):
+            return {}
 
     n_grid = max(11, int(grid_points) | 1)  # odd grid size
     s_axis = np.linspace(-max_slowness, max_slowness, n_grid)
-    # Slowness vector (sx, sy) pointing toward source (backazimuth direction):
-    # delay_m = x_deg[m]*sx + y_deg[m]*sy -> steering phase exp(-i * omega * delay_m)
-    # Wait: if wave comes FROM (sx, sy), arrival time at (x_m, y_m) is t_0 - (x_m*sx + y_m*sy),
-    # so its Fourier phase is exp(+i * omega * (x_m*sx + y_m*sy)), and multiplying by exp(-i * omega * (x_m*sx + y_m*sy)) aligns phases!
-    sx_grid, sy_grid = np.meshgrid(s_axis, s_axis)  # (G, G)
-    # Computetau(g_y, g_x, m) = x_deg[m]*sx + y_deg[m]*sy
-    tau = sx_grid[:, :, None] * x_deg[None, None, :] + sy_grid[:, :, None] * y_deg[None, None, :]  # (G, G, M)
-    # Sum over stations for each frequency:
-    total_steps = len(omega_sub)
-    power_grid = np.zeros((n_grid, n_grid), dtype=np.float64)
-    for k_idx, w_k in enumerate(omega_sub):
-        if progress_callback is not None:
-            if not progress_callback(k_idx, total_steps):
-                return {}
-        steer = np.exp(-1j * w_k * tau)  # (G, G, M)
-        beam_f = np.sum(steer * F_sub[None, None, :, k_idx], axis=2)  # (G, G)
-        power_grid += np.abs(beam_f) ** 2
+    semblance_grid = np.zeros((n_grid, n_grid), dtype=np.float64)
+
+    if not np.allclose(mat_data, 0.0) and l_samps >= 4:
+        st_start = UTCDateTime(0.0)
+        obspy_st = ObsPyStream()
+        for idx, row in enumerate(mat_data):
+            tr_o = ObsPyTrace(
+                data=np.asarray(row, dtype=np.float64),
+                header={
+                    "station": str(stations[idx] or f"ST{idx}"),
+                    "channel": "BHZ",
+                    "sampling_rate": 1.0 / dt,
+                    "starttime": st_start,
+                },
+            )
+            tr_o.stats.coordinates = AttribDict(
+                {"x": float(x_km[idx]), "y": float(y_km[idx]), "elevation": 0.0}
+            )
+            obspy_st.append(tr_o)
+
+        nyq = 0.5 / dt
+        frq_lo = max(1e-4, min(float(f_lo), float(f_hi)))
+        frq_hi = min(0.49 / dt, max(float(f_lo), float(f_hi)))
+        if frq_lo >= frq_hi:
+            frq_lo = min(frq_lo, 0.25 * nyq)
+            frq_hi = max(frq_lo * 1.1, 0.90 * nyq)
+
+        s_max_km = max(1e-4, float(max_slowness) / DEG_TO_KM)
+        sl_s_km = (2.0 * s_max_km) / float(n_grid - 1)
+        win_len_s = max(2.0 * dt, (l_samps - 1) * dt)
+        st_end = st_start + (l_samps - 1) * dt
+        method_id = 1 if str(method or "bf").strip().lower() == "capon" else 0
+
+        captured: List[np.ndarray] = []
+
+        def _capture_relpow(relpow_map: np.ndarray, _abspow_map: np.ndarray, _offset: float) -> None:
+            captured.append(np.asarray(relpow_map, dtype=np.float64).copy())
+
+        try:
+            obspy_array_processing(
+                obspy_st,
+                win_len=win_len_s,
+                win_frac=1.0,
+                sll_x=-s_max_km,
+                slm_x=s_max_km,
+                sll_y=-s_max_km,
+                slm_y=s_max_km,
+                sl_s=sl_s_km,
+                semb_thres=-1e9,
+                vel_thres=-1e9,
+                frqlow=frq_lo,
+                frqhigh=frq_hi,
+                stime=st_start,
+                etime=st_end,
+                prewhiten=0,
+                verbose=False,
+                coordsys="xy",
+                method=method_id,
+                store=_capture_relpow,
+            )
+        except Exception as exc:
+            logger.warning("ObsPy array_processing fallback triggered: %s", exc)
+
+        if captured:
+            # ObsPy relpow_map is (grdpts_x, grdpts_y) with propagation slowness (baz = atan2(sx, sy)+180).
+            # Reverse both slowness axes and transpose to [iy, ix] pointing toward source (backazimuth).
+            raw_map = captured[-1]
+            mapped = np.nan_to_num(raw_map[::-1, ::-1].T, nan=0.0, posinf=0.0, neginf=0.0)
+            if mapped.shape == (n_grid, n_grid):
+                semblance_grid = mapped
+            else:
+                gy = min(n_grid, mapped.shape[0])
+                gx = min(n_grid, mapped.shape[1])
+                semblance_grid[:gy, :gx] = mapped[:gy, :gx]
 
     if progress_callback is not None:
-        progress_callback(total_steps, total_steps)
-
-    semblance_grid = power_grid / (m_stat * total_energy)
+        progress_callback(1, 1)
 
     # Find peak on grid
     flat_idx = int(np.argmax(semblance_grid))
@@ -817,15 +868,10 @@ def compute_array_response_function(
         raise ValueError("x_km and y_km must be non-empty sequences of equal length")
 
     m_stat = x_arr.size
-    x_deg = x_arr / DEG_TO_KM
-    y_deg = y_arr / DEG_TO_KM
-
     g_size = max(3, int(n_grid))
     s_max = float(slowness_max)
     s_axis = np.linspace(-s_max, s_max, g_size, dtype=np.float64)
     sx_grid, sy_grid = np.meshgrid(s_axis, s_axis)
-
-    tau = sx_grid[:, :, None] * x_deg[None, None, :] + sy_grid[:, :, None] * y_deg[None, None, :]
 
     if isinstance(freq_hz, (int, float)):
         freqs = [float(freq_hz)]
@@ -834,12 +880,18 @@ def compute_array_response_function(
         if not freqs:
             freqs = [1.0]
 
+    coords = np.column_stack([x_arr, y_arr, np.zeros(m_stat, dtype=np.float64)])
     arf_sum = np.zeros((g_size, g_size), dtype=np.float64)
-    inv_m2 = 1.0 / float(m_stat * m_stat)
     for f_val in freqs:
-        omega = 2.0 * math.pi * f_val
-        resp = np.sum(np.exp(1j * omega * tau), axis=2)
-        arf_sum += (np.abs(resp) ** 2) * inv_m2
+        f_abs = abs(float(f_val))
+        if f_abs <= 1e-12:
+            arf_sum += 1.0
+            continue
+        klim = 2.0 * math.pi * f_abs * (s_max / DEG_TO_KM)
+        kstep = (2.0 * klim) / float(g_size - 1)
+        arf_k = array_transff_wavenumber(coords, klim, kstep, coordsys="xy")
+        arf_k = np.asarray(arf_k[:g_size, :g_size], dtype=np.float64).T
+        arf_sum += arf_k
 
     arf_grid = arf_sum / float(len(freqs))
     arf_db = 10.0 * np.log10(np.maximum(1e-6, arf_grid))

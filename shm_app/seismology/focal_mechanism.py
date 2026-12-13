@@ -1,14 +1,15 @@
-"""Pure Python/NumPy Double-Couple Focal Mechanism Solver & Stereonet Projection (M-25).
+"""Focal Mechanism & Moment Tensor Solver (USGS SKHASH + Pyrocko + ObsPy TauP).
 
 Implements:
-- Aki & Richards (1980) double-couple P-wave radiation pattern R_theor(strike, dip, rake; ih, az).
-- Coarse 3D grid search + local fine refinement over (strike, dip, rake) minimizing weighted
-  first-motion polarity misfit with nodal-margin tie breaking.
-- Auxiliary nodal plane (strike2, dip2, rake2) and P/T/B principal axes (trend, plunge).
+- USGS SKHASH (Python HASH) first-motion polarity (+ optional S/P amplitude ratio)
+  inversion with Monte Carlo ray-perturbation uncertainties and HASH quality grading (A-D).
+- Pyrocko ``MomentTensor`` algebra: 6-component NED/USE moment tensors, DC/CLVD/ISO
+  decomposition, conjugate auxiliary nodal planes, P/T/B principal axes, Kagan angles,
+  and scalar moment <-> Mw conversions.
+- ObsPy TauP exact 1D ray-traced takeoff angles in ``estimate_takeoff_angle``.
 - Equal-area (Schmidt) lower-hemisphere projection and beachball contour/nodal-curve helpers.
-- First-motion polarity & takeoff-angle extraction from Workspace Trace/PhasePick objects.
 
-NO PyQt6, scipy, or obspy imports — pure NumPy + Python stdlib only.
+NO PyQt6 imports.
 """
 
 from __future__ import annotations
@@ -19,12 +20,26 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import warnings
 import numpy as np
 
+try:
+    from pyrocko import moment_tensor as _pmt  # type: ignore
+
+    _HAS_PYROCKO = True
+except Exception:
+    _pmt = None
+    _HAS_PYROCKO = False
+
 from shm_app.core.config_station import SHMConfig, get_config
 from shm_app.core.models import PhasePick, Trace
+from shm_app.seismology.skhash_solver import is_skhash_available, solve_focal_mechanism_skhash
 from shm_app.seismology.traveltime import TravelTimeManager, get_ttt_manager, sphere_diff
 
 logger = logging.getLogger(__name__)
 EARTH_RADIUS_KM = 6371.0
+
+
+def is_pyrocko_available() -> bool:
+    """Return True if Pyrocko moment_tensor is importable."""
+    return bool(_HAS_PYROCKO and _pmt is not None)
 
 
 def _source_vp_kms(depth_km: float) -> float:
@@ -184,12 +199,40 @@ def _plane_from_normal_and_slip(n_vec: np.ndarray, d_vec: np.ndarray) -> Tuple[f
     return float(strike_deg % 360.0), float(dip_deg), float(rake_deg)
 
 
+def _ang_diff_deg(a: float, b: float) -> float:
+    """Smallest signed-wrapped angular difference in degrees [0, 180]."""
+    d = abs((float(a) - float(b)) % 360.0)
+    return 360.0 - d if d > 180.0 else d
+
+
 def auxiliary_nodal_plane(
     strike_deg: float,
     dip_deg: float,
     rake_deg: float,
 ) -> Tuple[float, float, float]:
-    """Compute the conjugate auxiliary nodal plane (strike2, dip2, rake2)."""
+    """Compute the conjugate auxiliary nodal plane (strike2, dip2, rake2) via Pyrocko."""
+    if is_pyrocko_available():
+        mt = _pmt.MomentTensor(strike=float(strike_deg), dip=float(dip_deg), rake=float(rake_deg))
+        planes = mt.both_strike_dip_rake()
+        if len(planes) == 2:
+            s_in = float(strike_deg) % 360.0
+            d_in = float(max(0.0, min(90.0, dip_deg)))
+            r_in = _norm_rake(rake_deg)
+
+            def _dist(pl: Tuple[float, float, float]) -> float:
+                ps = float(pl[0]) % 360.0
+                pd = float(max(0.0, min(90.0, pl[1])))
+                pr = _norm_rake(float(pl[2]))
+                return _ang_diff_deg(ps, s_in) + abs(pd - d_in) + _ang_diff_deg(pr, r_in)
+
+            p0, p1 = planes[0], planes[1]
+            chosen = p1 if _dist(p0) <= _dist(p1) else p0
+            return (
+                float(chosen[0]) % 360.0,
+                float(max(0.0, min(90.0, chosen[1]))),
+                _norm_rake(float(chosen[2])),
+            )
+
     n1, d1 = fault_normal_and_slip(strike_deg, dip_deg, rake_deg)
     return _plane_from_normal_and_slip(d1, n1)
 
@@ -217,7 +260,15 @@ def principal_axes(
     dip_deg: float,
     rake_deg: float,
 ) -> Dict[str, Tuple[float, float]]:
-    """Compute lower-hemisphere (trend_deg, plunge_deg) for P, T, and B axes."""
+    """Compute lower-hemisphere (trend_deg, plunge_deg) for P, T, and B axes via Pyrocko."""
+    if is_pyrocko_available():
+        mt = _pmt.MomentTensor(strike=float(strike_deg), dip=float(dip_deg), rake=float(rake_deg))
+        return {
+            "P": _vec_to_trend_plunge(np.asarray(mt.p_axis(), dtype=np.float64)),
+            "T": _vec_to_trend_plunge(np.asarray(mt.t_axis(), dtype=np.float64)),
+            "B": _vec_to_trend_plunge(np.asarray(mt.null_axis(), dtype=np.float64)),
+        }
+
     n, d = fault_normal_and_slip(strike_deg, dip_deg, rake_deg)
     t_vec = (n + d) / math.sqrt(2.0)
     p_vec = (n - d) / math.sqrt(2.0)
@@ -227,6 +278,154 @@ def principal_axes(
         "T": _vec_to_trend_plunge(t_vec),
         "B": _vec_to_trend_plunge(b_vec),
     }
+
+
+def _mt_to_dict(mt_obj: Any) -> Dict[str, Any]:
+    """Extract standardized MomentTensor dictionary (NED, USE, decomposition, planes, axes)."""
+    m6_ned = [float(v) for v in mt_obj.m6()]
+    m6_use = [float(v) for v in mt_obj.m6_up_south_east()]
+    decomp = mt_obj.standard_decomposition()
+    # decomp entries: [(moment, ratio, matrix), ...] for (ISO, DC, CLVD, deviatoric, total)
+    iso_ratio = float(decomp[0][1])
+    dc_ratio = float(decomp[1][1])
+    clvd_ratio = float(decomp[2][1])
+
+    planes = mt_obj.both_strike_dip_rake()
+    np1 = (float(planes[0][0]) % 360.0, float(planes[0][1]), _norm_rake(float(planes[0][2])))
+    np2 = (float(planes[1][0]) % 360.0, float(planes[1][1]), _norm_rake(float(planes[1][2])))
+
+    axes = {
+        "P": _vec_to_trend_plunge(np.asarray(mt_obj.p_axis(), dtype=np.float64)),
+        "T": _vec_to_trend_plunge(np.asarray(mt_obj.t_axis(), dtype=np.float64)),
+        "B": _vec_to_trend_plunge(np.asarray(mt_obj.null_axis(), dtype=np.float64)),
+    }
+
+    m0 = float(mt_obj.scalar_moment())
+    mw_val = float(_pmt.moment_to_magnitude(m0)) if m0 > 0.0 else 0.0
+
+    return {
+        "m_ned": {
+            "mnn": m6_ned[0],
+            "mee": m6_ned[1],
+            "mdd": m6_ned[2],
+            "mne": m6_ned[3],
+            "mnd": m6_ned[4],
+            "med": m6_ned[5],
+        },
+        "m_use": {
+            "mrr": m6_use[0],
+            "mtt": m6_use[1],
+            "mpp": m6_use[2],
+            "mrt": m6_use[3],
+            "mrp": m6_use[4],
+            "mtp": m6_use[5],
+        },
+        "scalar_moment": m0,
+        "mw": mw_val,
+        "iso_pct": 100.0 * iso_ratio,
+        "dc_pct": 100.0 * dc_ratio,
+        "clvd_pct": 100.0 * clvd_ratio,
+        "nodal_plane1": np1,
+        "nodal_plane2": np2,
+        "axes": axes,
+    }
+
+
+def moment_tensor_from_sdr(
+    strike_deg: float,
+    dip_deg: float,
+    rake_deg: float,
+    *,
+    scalar_moment: Optional[float] = None,
+    mw: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Construct a full 6-component Moment Tensor from (strike, dip, rake) via Pyrocko."""
+    if not is_pyrocko_available():
+        raise RuntimeError("Pyrocko moment_tensor is not available")
+    m0 = 1.0
+    if scalar_moment is not None and float(scalar_moment) > 0.0:
+        m0 = float(scalar_moment)
+    elif mw is not None and float(mw) > -5.0:
+        m0 = float(_pmt.magnitude_to_moment(float(mw)))
+    mt = _pmt.MomentTensor(
+        strike=float(strike_deg),
+        dip=float(dip_deg),
+        rake=float(rake_deg),
+        scalar_moment=m0,
+    )
+    return _mt_to_dict(mt)
+
+
+def decompose_moment_tensor(
+    tensor: Union[Dict[str, float], Sequence[float]],
+    *,
+    convention: str = "ned",
+) -> Dict[str, Any]:
+    """Decompose a 6-component seismic moment tensor into ISO/DC/CLVD via Pyrocko.
+
+    Parameters
+    ----------
+    tensor : dict or 6-element sequence
+        Either a dict with ``mnn, mee, mdd, mne, mnd, med`` (NED) or ``mrr, mtt, mpp, mrt, mrp, mtp`` (USE),
+        or a 6-element sequence matching ``convention``.
+    convention : {"ned", "use"}
+        Coordinate convention when ``tensor`` is a sequence (or to disambiguate).
+    """
+    if not is_pyrocko_available():
+        raise RuntimeError("Pyrocko moment_tensor is not available")
+
+    if isinstance(tensor, dict):
+        if "mrr" in tensor or "m_rr" in tensor:
+            mrr = float(tensor.get("mrr", tensor.get("m_rr", 0.0)))
+            mtt = float(tensor.get("mtt", tensor.get("m_tt", 0.0)))
+            mpp = float(tensor.get("mpp", tensor.get("m_pp", 0.0)))
+            mrt = float(tensor.get("mrt", tensor.get("m_rt", 0.0)))
+            mrp = float(tensor.get("mrp", tensor.get("m_rp", 0.0)))
+            mtp = float(tensor.get("mtp", tensor.get("m_tp", 0.0)))
+            mt = _pmt.MomentTensor(m_up_south_east=_pmt.symmat6(mrr, mtt, mpp, mrt, mrp, mtp))
+        else:
+            mnn = float(tensor.get("mnn", 0.0))
+            mee = float(tensor.get("mee", 0.0))
+            mdd = float(tensor.get("mdd", 0.0))
+            mne = float(tensor.get("mne", 0.0))
+            mnd = float(tensor.get("mnd", 0.0))
+            med = float(tensor.get("med", 0.0))
+            mt = _pmt.MomentTensor(mnn=mnn, mee=mee, mdd=mdd, mne=mne, mnd=mnd, med=med)
+    else:
+        vals = [float(v) for v in tensor]
+        if len(vals) != 6:
+            raise ValueError(f"Expected 6 moment tensor components, got {len(vals)}")
+        if convention.strip().lower() in ("use", "up_south_east", "gcmt", "rtp"):
+            mt = _pmt.MomentTensor(m_up_south_east=_pmt.symmat6(*vals))
+        else:
+            mt = _pmt.MomentTensor(m=_pmt.symmat6(*vals))
+    return _mt_to_dict(mt)
+
+
+def kagan_angle_deg(
+    mech1: Union[Tuple[float, float, float], Dict[str, Any]],
+    mech2: Union[Tuple[float, float, float], Dict[str, Any]],
+) -> float:
+    """Compute the Kagan (1991) 3D rotation angle in degrees between two focal mechanisms."""
+    if not is_pyrocko_available():
+        raise RuntimeError("Pyrocko moment_tensor is not available")
+
+    def _to_mt(m: Union[Tuple[float, float, float], Dict[str, Any]]) -> Any:
+        if isinstance(m, dict):
+            if "m_ned" in m and isinstance(m["m_ned"], dict):
+                d = m["m_ned"]
+                return _pmt.MomentTensor(
+                    mnn=float(d["mnn"]),
+                    mee=float(d["mee"]),
+                    mdd=float(d["mdd"]),
+                    mne=float(d["mne"]),
+                    mnd=float(d["mnd"]),
+                    med=float(d["med"]),
+                )
+            return _pmt.MomentTensor(strike=float(m["strike"]), dip=float(m["dip"]), rake=float(m["rake"]))
+        return _pmt.MomentTensor(strike=float(m[0]), dip=float(m[1]), rake=float(m[2]))
+
+    return float(_pmt.kagan_angle(_to_mt(mech1), _to_mt(mech2)))
 
 
 def project_schmidt(trend_deg: float, plunge_deg: float) -> Tuple[float, float]:
@@ -365,14 +564,18 @@ def estimate_takeoff_angle(
     if dist < 1e-6:
         return 180.0 if (z > 0.0 and p_up in ("PG", "SG")) else 0.0
 
-    # Direct crustal Pg/Sg rays from a subsurface focus travel upward to surface stations
+    tm = ttt if ttt is not None else get_ttt_manager()
+    taup_ih = tm.takeoff_angle(phase, dist, z)
+    if taup_ih is not None and math.isfinite(taup_ih):
+        return float(taup_ih)
+
+    # Direct crustal Pg/Sg fallback when custom .TTT table is active
     if p_up in ("PG", "SG") and dist < 3.0:
         if z > 0.0:
             dist_km = dist * 111.1949266
             return float(90.0 + math.degrees(math.atan2(z, max(1e-3, dist_km))))
         return 90.0
 
-    tm = ttt if ttt is not None else get_ttt_manager()
     slo = tm.slowness(phase, dist, z)
     if slo is None and phase != "P":
         slo = tm.slowness("P", dist, z)
@@ -559,33 +762,15 @@ def _evaluate_grid_batch(
     return weighted_misfit, signed_margin, score
 
 
-def solve_focal_mechanism(
-    polarities: Union[Sequence[Tuple[Any, ...]], Sequence[Dict[str, Any]]],
+def _solve_focal_grid_fallback(
+    az_deg: np.ndarray,
+    ih_deg: np.ndarray,
+    pol: np.ndarray,
+    weights: np.ndarray,
     grid_step_deg: float = 10.0,
     refine: bool = True,
 ) -> Dict[str, Any]:
-    """Invert P-wave first-motion polarities for double-couple focal mechanism (strike, dip, rake).
-
-    Parameters
-    ----------
-    polarities : sequence of (azimuth_deg, takeoff_angle_deg, polarity) tuples or dicts
-        First-motion polarity observations (+1 compressional, -1 dilatational).
-    grid_step_deg : float
-        Coarse 3D grid search step in degrees (default 10.0).
-    refine : bool
-        If True, perform multi-stage local 3D refinement around top coarse candidates.
-
-    Returns
-    -------
-    Dict[str, Any]
-        Contains strike, dip, rake, strike2, dip2, rake2, auxiliary_plane,
-        axes (P, T, B trend/plunge), misfit_ratio, weighted_misfit, n_misfit,
-        n_obs, margin, converged, station_matches.
-    """
-    az_deg, ih_deg, pol, weights, labels = _parse_polarity_observations(polarities)
-    n_obs = int(pol.size)
-    sum_w = float(np.sum(weights))
-
+    """Pure NumPy 3D grid search fallback when SKHASH is not selected or unavailable."""
     az_rad = np.radians(az_deg)
     ih_rad = np.radians(ih_deg)
     sih = np.sin(ih_rad)
@@ -602,7 +787,7 @@ def solve_focal_mechanism(
     d_flat = dg.ravel()
     r_flat = rg.ravel()
 
-    w_misfit, margin_arr, score = _evaluate_grid_batch(s_flat, d_flat, r_flat, gamma, pol, weights)
+    w_misfit, _, score = _evaluate_grid_batch(s_flat, d_flat, r_flat, gamma, pol, weights)
     best_idx = int(np.argmin(score))
     best_s = float(s_flat[best_idx])
     best_d = float(d_flat[best_idx])
@@ -610,7 +795,6 @@ def solve_focal_mechanism(
     best_score = float(score[best_idx])
 
     if refine:
-        # Select up to 8 diverse top coarse candidates to refine locally
         order = np.argsort(score)
         seeds: List[Tuple[float, float, float]] = []
         min_w_misfit = float(w_misfit[order[0]])
@@ -620,7 +804,6 @@ def solve_focal_mechanism(
             if float(w_misfit[idx]) > min_w_misfit + 0.5 * float(np.min(weights)) and len(seeds) >= 3:
                 break
             cand = (float(s_flat[idx]), float(d_flat[idx]), float(r_flat[idx]))
-            # Avoid near-duplicate seeds
             too_close = any(
                 min(abs(cand[0] - sc[0]), 360.0 - abs(cand[0] - sc[0])) < step * 0.9
                 and abs(cand[1] - sc[1]) < step * 0.9
@@ -648,9 +831,90 @@ def solve_focal_mechanism(
                     best_score = float(l_score[li])
                     best_s, best_d, best_r = cs, cd, cr
 
-    best_s = float(best_s % 360.0)
-    best_d = float(max(0.0, min(90.0, best_d)))
-    best_r = _norm_rake(best_r)
+    return {
+        "strike": float(best_s % 360.0),
+        "dip": float(max(0.0, min(90.0, best_d))),
+        "rake": _norm_rake(best_r),
+        "quality": "D" if pol.size < 8 else "C",
+        "fault_plane_uncertainty": float(step),
+        "aux_plane_uncertainty": float(step),
+        "prob_mech": 1.0,
+        "stdr": 0.0,
+        "n_acceptable": 1,
+        "acceptable_planes": [],
+        "solver": "Grid + Pyrocko" if is_pyrocko_available() else "Grid",
+    }
+
+
+def solve_focal_mechanism(
+    polarities: Union[Sequence[Tuple[Any, ...]], Sequence[Dict[str, Any]]],
+    grid_step_deg: float = 10.0,
+    refine: bool = True,
+    *,
+    solver: str = "skhash",
+    sp_ratios: Optional[Sequence[Dict[str, Any]]] = None,
+    n_mc: int = 30,
+    takeoff_unc_deg: float = 5.0,
+    az_unc_deg: float = 5.0,
+    mw: Optional[float] = None,
+    scalar_moment: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Invert P-wave first-motion polarities (+ optional S/P ratios) for focal mechanism & moment tensor.
+
+    Uses USGS **SKHASH** (Python HASH) by default for focal mechanism inversion and
+    **Pyrocko** ``MomentTensor`` for full 6-component moment tensor representation,
+    nodal planes, and P/T/B principal axes.
+
+    Parameters
+    ----------
+    polarities : sequence of (azimuth_deg, takeoff_angle_deg, polarity) tuples or dicts
+        First-motion polarity observations (+1 compressional, -1 dilatational).
+    grid_step_deg : float
+        Grid search step in degrees (default 10.0; SKHASH uses <=5 deg when refine=True).
+    refine : bool
+        If True, use fine grid spacing (<=5 deg in SKHASH or multi-stage local refinement in Grid).
+    solver : {"skhash", "grid"}
+        Backend solver (default ``"skhash"`` when SKHASH is installed).
+    sp_ratios : optional sequence of dicts
+        Optional S/P amplitude ratios (``sp_ratio`` or ``log10_sp``) aligned with ``polarities``.
+    n_mc : int
+        Number of Monte Carlo ray-angle perturbation trials for HASH uncertainty (default 30).
+    takeoff_unc_deg, az_unc_deg : float
+        1-sigma takeoff and azimuth uncertainties in degrees for SKHASH Monte Carlo trials.
+    mw, scalar_moment : float, optional
+        Optional moment magnitude or scalar moment (N*m) to scale the Pyrocko MomentTensor.
+    """
+    az_deg, ih_deg, pol, weights, labels = _parse_polarity_observations(polarities)
+    n_obs = int(pol.size)
+    sum_w = float(np.sum(weights))
+
+    use_skhash = str(solver or "skhash").strip().lower() != "grid" and is_skhash_available()
+    if use_skhash:
+        raw_sol = solve_focal_mechanism_skhash(
+            az_deg,
+            ih_deg,
+            pol,
+            weights,
+            grid_step_deg=grid_step_deg,
+            n_mc=n_mc,
+            takeoff_unc_deg=takeoff_unc_deg,
+            az_unc_deg=az_unc_deg,
+            sp_ratios=sp_ratios,
+            refine=refine,
+        )
+    else:
+        raw_sol = _solve_focal_grid_fallback(
+            az_deg,
+            ih_deg,
+            pol,
+            weights,
+            grid_step_deg=grid_step_deg,
+            refine=refine,
+        )
+
+    best_s = float(raw_sol["strike"]) % 360.0
+    best_d = float(max(0.0, min(90.0, raw_sol["dip"])))
+    best_r = _norm_rake(float(raw_sol["rake"]))
 
     rad_pred = np.asarray(
         p_wave_radiation_pattern(best_s, best_d, best_r, ih_deg, az_deg),
@@ -670,6 +934,16 @@ def solve_focal_mechanism(
     s2, d2, r2 = auxiliary_nodal_plane(best_s, best_d, best_r)
     axes = principal_axes(best_s, best_d, best_r)
 
+    mt_dict: Optional[Dict[str, Any]] = None
+    if is_pyrocko_available():
+        mt_dict = moment_tensor_from_sdr(
+            best_s,
+            best_d,
+            best_r,
+            scalar_moment=scalar_moment,
+            mw=mw,
+        )
+
     station_matches: List[Dict[str, Any]] = []
     for idx in range(n_obs):
         obs_p = int(pol[idx])
@@ -688,13 +962,15 @@ def solve_focal_mechanism(
             }
         )
 
-    return {
+    out: Dict[str, Any] = {
         "strike": best_s,
         "dip": best_d,
         "rake": best_r,
         "strike2": s2,
         "dip2": d2,
         "rake2": r2,
+        "nodal_plane1": {"strike": best_s, "dip": best_d, "rake": best_r},
+        "nodal_plane2": {"strike": s2, "dip": d2, "rake": r2},
         "auxiliary_plane": (s2, d2, r2),
         "axes": axes,
         "misfit_ratio": misfit_ratio,
@@ -704,4 +980,18 @@ def solve_focal_mechanism(
         "margin": abs_margin,
         "converged": bool(n_obs > 0),
         "station_matches": station_matches,
+        "solver": raw_sol.get("solver", "SKHASH + Pyrocko"),
+        "quality": raw_sol.get("quality", "D"),
+        "fault_plane_uncertainty": float(raw_sol.get("fault_plane_uncertainty", 0.0)),
+        "aux_plane_uncertainty": float(raw_sol.get("aux_plane_uncertainty", 0.0)),
+        "prob_mech": float(raw_sol.get("prob_mech", 1.0)),
+        "stdr": float(raw_sol.get("stdr", 0.0)),
+        "n_acceptable": int(raw_sol.get("n_acceptable", 1)),
+        "acceptable_planes": list(raw_sol.get("acceptable_planes", [])),
     }
+    if mt_dict is not None:
+        out["moment_tensor"] = mt_dict
+        out["dc_pct"] = float(mt_dict["dc_pct"])
+        out["clvd_pct"] = float(mt_dict["clvd_pct"])
+        out["iso_pct"] = float(mt_dict["iso_pct"])
+    return out

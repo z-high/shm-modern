@@ -4,9 +4,11 @@ Hilbert/envelope, mend, and synthetic trace generation matching shmenu*.c and sh
 
 from __future__ import annotations
 
+from fractions import Fraction
 import math
 from typing import List, Optional, Sequence, Tuple
 import numpy as np
+from scipy import integrate, linalg, signal
 
 from shm_app.core.models import Trace
 
@@ -23,19 +25,11 @@ def demean_trace(tr: Trace, lo: Optional[float] = None, hi: Optional[float] = No
 
 
 def detrend_trace(tr: Trace) -> Trace:
-    """Remove least-squares linear trend y = a + b*x matching sh_trend in shmenu2.c."""
+    """Remove least-squares linear trend via ``scipy.signal.detrend``."""
     out = tr.copy()
-    n = out.length
-    if n < 2:
+    if out.length < 2:
         return out
-    x = np.arange(n, dtype=np.float64)
-    xm = 0.5 * (n - 1)
-    ym = float(np.mean(out.data))
-    dx = x - xm
-    denom = float(np.dot(dx, dx))
-    b = float(np.dot(dx, out.data - ym)) / denom if denom > 0.0 else 0.0
-    a = ym - b * xm
-    out.data = out.data - (a + b * x)
+    out.data = np.asarray(signal.detrend(out.data, type="linear"), dtype=np.float64)
     return out
 
 
@@ -74,31 +68,36 @@ def despike_trace(tr: Trace, critmul: float = 5.0) -> Tuple[Trace, int, int]:
 
 
 def resample_trace(tr: Trace, new_dt: float) -> Trace:
-    """Linearly interpolate trace to new sample interval new_dt matching sh_resample."""
+    """Resample trace to new sample interval ``new_dt`` via ``scipy.signal.resample_poly``."""
     if new_dt <= 0.0 or tr.length < 2:
         return tr.copy()
     out = tr.copy()
-    dur = (tr.length - 1) * tr.delta
-    new_len = max(1, int(math.floor(dur / new_dt)) + 1)
-    old_t = np.arange(tr.length, dtype=np.float64) * tr.delta
-    new_t = np.arange(new_len, dtype=np.float64) * new_dt
-    out.data = np.interp(new_t, old_t, tr.data)
+    if abs(new_dt - tr.delta) <= 1e-12:
+        return out
+    frac = Fraction(tr.delta / new_dt).limit_denominator(500)
+    if abs(frac - (tr.delta / new_dt)) < 1e-4:
+        out.data = np.asarray(signal.resample_poly(tr.data, frac.numerator, frac.denominator), dtype=np.float64)
+    else:
+        dur = (tr.length - 1) * tr.delta
+        new_len = max(1, int(math.floor(dur / new_dt)) + 1)
+        out.data = np.asarray(signal.resample(tr.data, new_len), dtype=np.float64)
     out.delta = float(new_dt)
     return out
 
 
 def decimate_trace(tr: Trace, factor: int, mean_window: bool = True) -> Trace:
-    """Decimate trace by integer factor with optional moving-average anti-alias boxcar."""
+    """Decimate trace by integer factor via ``scipy.signal.decimate`` (FIR zero-phase)."""
     factor = max(1, int(factor))
     if factor == 1 or tr.length < factor:
         return tr.copy()
     out = tr.copy()
-    n_blocks = tr.length // factor
-    trimmed = tr.data[: n_blocks * factor].reshape(n_blocks, factor)
     if mean_window:
-        out.data = np.mean(trimmed, axis=1)
+        try:
+            out.data = np.asarray(signal.decimate(tr.data, factor, ftype="fir", zero_phase=True), dtype=np.float64)
+        except ValueError:
+            out.data = np.asarray(signal.resample_poly(tr.data, 1, factor), dtype=np.float64)
     else:
-        out.data = trimmed[:, 0].copy()
+        out.data = tr.data[::factor].copy()
     out.delta = tr.delta * factor
     return out
 
@@ -172,9 +171,7 @@ def integrate_trace(tr: Trace) -> Trace:
     out = tr.copy()
     if out.length < 2:
         return out
-    y = np.zeros_like(out.data)
-    y[1:] = np.cumsum(0.5 * (out.data[:-1] + out.data[1:]) * out.delta)
-    out.data = y
+    out.data = np.asarray(integrate.cumulative_trapezoid(out.data, dx=out.delta, initial=0.0), dtype=np.float64)
     return out
 
 
@@ -206,7 +203,7 @@ def differentiate_trace(tr: Trace, mode: int = 1) -> Trace:
 
 
 def hilbert_transform(data: np.ndarray) -> np.ndarray:
-    """90-degree phase-shifted Hilbert transform in the frequency domain matching sh_hilbert."""
+    """90-degree phase-shifted Hilbert transform via ``scipy.signal.hilbert``."""
     x = np.asarray(data, dtype=np.float64)
     n = x.size
     if n == 0:
@@ -214,13 +211,7 @@ def hilbert_transform(data: np.ndarray) -> np.ndarray:
     nfft = 1
     while nfft < n:
         nfft <<= 1
-    spec = np.fft.rfft(x, n=nfft)
-    # Multiply positive frequencies by -i (i.e. shift phase by -90 deg)
-    h_spec = np.zeros_like(spec)
-    h_spec[1:] = spec[1:] * (-1j)
-    if nfft % 2 == 0:
-        h_spec[-1] = 0.0
-    return np.fft.irfft(h_spec, n=nfft)[:n]
+    return np.asarray(np.imag(signal.hilbert(x, N=nfft))[:n], dtype=np.float64)
 
 
 def hilbert_trace(tr: Trace) -> Trace:
@@ -426,28 +417,11 @@ def spiking_filter_levinson(
         if 0 <= idx < w.size:
             g[k] = w[idx]
 
-    # Solve Toeplitz system R * f = g via Levinson algorithm matching mt_levinson in shmath.c
-    f = np.zeros(m, dtype=np.float64)
-    a = np.zeros(m, dtype=np.float64)
-    b = np.zeros(m, dtype=np.float64)
-
-    f[0] = g[0] / r[0]
-    if m > 1:
-        a[0] = r[1] / r[0]
-    for i in range(1, m):
-        gn = r[0] - float(np.dot(r[1 : i + 1], a[:i][::-1]))
-        if abs(gn) < 1e-30:
-            break
-        z1 = (r[i + 1] if i + 1 < m else 0.0) - float(np.dot(r[1 : i + 1], a[:i]))
-        z2 = g[i] - float(np.dot(r[1 : i + 1], f[:i]))
-        a[i] = z1 / gn
-        f[i] = z2 / gn
-        if i >= 1:
-            b[:i] = a[:i] - a[i] * a[:i][::-1]
-            f[:i] = f[:i] - f[i] * a[:i][::-1]
-            a[:i] = b[:i]
-
-    return f
+    # Solve Toeplitz system R * f = g via scipy.linalg.solve_toeplitz
+    try:
+        return np.asarray(linalg.solve_toeplitz(r[:m], g), dtype=np.float64)
+    except np.linalg.LinAlgError:
+        return np.zeros(m, dtype=np.float64)
 
 
 def spectral_division_deconvolve(

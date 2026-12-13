@@ -14,12 +14,9 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
-    QProgressBar,
     QPushButton,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -27,7 +24,6 @@ from PyQt6.QtWidgets import (
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
-from shm_app.core.config_station import SHMConfig, get_config
 from shm_app.core.fit_models import FitDiagnosticResult
 from shm_app.core.models import Trace
 from shm_app.gui.collapsible import CollapsibleSection
@@ -234,6 +230,7 @@ class SpectrumDialog(QDialog):
         self.noise_hi_spin.setValue(5.0)
 
         self.btn_fit_brune = QPushButton("Fit Brune/Boatwright")
+        self.btn_fit_brune.setProperty("primary", True)
         self.btn_fit_brune.clicked.connect(lambda: self.run_brune_inversion(sync=False))
 
         brune_grid.addWidget(QLabel("Model:"), 0, 0)
@@ -267,7 +264,7 @@ class SpectrumDialog(QDialog):
 
         self.fig = Figure(figsize=(7.2, 4.2), dpi=95, facecolor="#10141d")
         self.canvas = FigureCanvas(self.fig)
-        layout.addWidget(self.canvas)
+        layout.addWidget(self.canvas, 1)
 
         bottom_h = QHBoxLayout()
         self.cursor_label = QLabel("Cursor: —")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import List, Tuple
 import numpy as np
+from obspy.signal.rotate import rotate_ne_rt, rotate_zne_lqt
 
 from shm_app.core.models import Trace
 
@@ -79,15 +80,14 @@ def rotate_2d(
         t = -n * sin(a) + e * cos(a)
     """
     t_start, _dt, (n_dat, e_dat) = _align_traces_for_polarization(tr_n, tr_e)
-    a = math.radians(angle_deg)
-    ca, sa = math.cos(a), math.sin(a)
+    r_dat, t_dat = rotate_ne_rt(n_dat, e_dat, float(angle_deg) + 180.0)
 
     out_r = tr_n.copy()
     out_t = tr_e.copy()
     out_r.start_epoch = t_start
     out_t.start_epoch = t_start
-    out_r.data = n_dat * ca + e_dat * sa
-    out_t.data = -n_dat * sa + e_dat * ca
+    out_r.data = np.asarray(r_dat, dtype=np.float64)
+    out_t.data = np.asarray(t_dat, dtype=np.float64)
     out_r.comp = labels[0]
     out_t.comp = labels[1]
     out_r.azimuth = angle_deg
@@ -97,11 +97,9 @@ def rotate_2d(
 
 def rotate_zne_to_zrt(tr_z: Trace, tr_n: Trace, tr_e: Trace, baz_deg: float) -> Tuple[Trace, Trace, Trace]:
     """Rotate (Z, N, E) to (Z, R, T) given event backazimuth baz_deg (0..360)."""
-    # Radial points from source to station (azimuth = baz_deg - 180)
     t_start, _dt, (z_dat, n_dat, e_dat) = _align_traces_for_polarization(tr_z, tr_n, tr_e)
     phi = baz_deg - 180.0
-    a = math.radians(phi)
-    ca, sa = math.cos(a), math.sin(a)
+    r_dat, t_dat = rotate_ne_rt(n_dat, e_dat, float(baz_deg))
     out_z = tr_z.copy()
     out_r = tr_n.copy()
     out_t = tr_e.copy()
@@ -109,8 +107,8 @@ def rotate_zne_to_zrt(tr_z: Trace, tr_n: Trace, tr_e: Trace, baz_deg: float) -> 
     out_r.start_epoch = t_start
     out_t.start_epoch = t_start
     out_z.data = z_dat.copy()
-    out_r.data = n_dat * ca + e_dat * sa
-    out_t.data = -n_dat * sa + e_dat * ca
+    out_r.data = np.asarray(r_dat, dtype=np.float64)
+    out_t.data = np.asarray(t_dat, dtype=np.float64)
     out_r.comp = "R"
     out_t.comp = "T"
     out_r.azimuth = phi
@@ -125,27 +123,9 @@ def rotate_3d_lqt(
     azimuth_deg: float,
     incidence_deg: float,
 ) -> Tuple[Trace, Trace, Trace]:
-    """3D rotation from (Z, N, E) into ray-aligned (L, Q, T) coordinates matching mt_rot3 in shmath.c.
-
-    Parameters
-    ----------
-    azimuth_deg : backazimuth in degrees (or propagation azimuth following SHM convention)
-    incidence_deg : incidence angle in degrees (0 = vertical up along Z)
-    """
+    """3D rotation from (Z, N, E) into ray-aligned (L, Q, T) coordinates via ``obspy.signal.rotate.rotate_zne_lqt``."""
     t_start, _dt, (z, n, e) = _align_traces_for_polarization(tr_z, tr_n, tr_e)
-    az = math.radians(azimuth_deg)
-    inc = math.radians(incidence_deg)
-
-    ci, si = math.cos(inc), math.sin(inc)
-    ca, sa = math.cos(az), math.sin(az)
-
-    # Exact mt_rot3 transformation matrix from shmath.c:
-    # l =  z * cos(i) - n * sin(i)*cos(a) - e * sin(i)*sin(a)
-    # q =  z * sin(i) + n * cos(i)*cos(a) + e * cos(i)*sin(a)
-    # t =               n * sin(a)        - e * cos(a)
-    l_dat = z * ci - n * si * ca - e * si * sa
-    q_dat = z * si + n * ci * ca + e * ci * sa
-    t_dat = n * sa - e * ca
+    l_dat, q_dat, t_dat = rotate_zne_lqt(z, n, e, float(azimuth_deg), float(incidence_deg))
 
     out_l = tr_z.copy()
     out_q = tr_n.copy()
@@ -153,9 +133,9 @@ def rotate_3d_lqt(
     out_l.start_epoch = t_start
     out_q.start_epoch = t_start
     out_t.start_epoch = t_start
-    out_l.data, out_l.comp, out_l.azimuth, out_l.inci = l_dat, "L", azimuth_deg, incidence_deg
-    out_q.data, out_q.comp, out_q.azimuth, out_q.inci = q_dat, "Q", azimuth_deg, incidence_deg
-    out_t.data, out_t.comp, out_t.azimuth, out_t.inci = t_dat, "T", azimuth_deg, incidence_deg
+    out_l.data, out_l.comp, out_l.azimuth, out_l.inci = np.asarray(l_dat, dtype=np.float64), "L", azimuth_deg, incidence_deg
+    out_q.data, out_q.comp, out_q.azimuth, out_q.inci = np.asarray(q_dat, dtype=np.float64), "Q", azimuth_deg, incidence_deg
+    out_t.data, out_t.comp, out_t.azimuth, out_t.inci = np.asarray(t_dat, dtype=np.float64), "T", azimuth_deg, incidence_deg
     return out_l, out_q, out_t
 
 

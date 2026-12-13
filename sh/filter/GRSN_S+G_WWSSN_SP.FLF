@@ -1,0 +1,20 @@
+! filter produced by catflf
+! TF_VEL_S+G_WWSSN_SP div TF_VEL_GRSN
+! filter produced by catflf
+! GRSN_S+G_WWSSN_SP_operation mul tmpfil_hp_0.01__2
+1357913578
+1
+3343.55
+4
+(-0.0367429,-0.036754)
+(-0.0367429,0.036754)
+(0,0)
+(0,0)
+7
+(-3.725,-6.22)
+(-3.725,6.22)
+(-5.612,0)
+(-13.24,0)
+(-21.08,0)
+(-0.0444288,0.0444288)
+(-0.0444288,-0.0444288)

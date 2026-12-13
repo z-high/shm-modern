@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import copy
 import math
-import sys
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 
 from PyQt6 import sip
-from PyQt6.QtCore import QThread
 from PyQt6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -36,6 +34,7 @@ from shm_app.gui.dialog_event_summary import EventSummaryDialog
 from shm_app.gui.dialogs_location import NetworkLocationDialog
 from shm_app.gui.main_window_workers import _RecomputeFitWorker
 from shm_app.gui.world_map import WorldMapDialog
+from shm_app.seismology.array_loc import is_traveltime_phase
 from shm_app.seismology.focal_mechanism import (
     extract_polarities_from_traces,
     p_wave_radiation_pattern,
@@ -255,7 +254,12 @@ class _MainWindowAnalysisMixin:
         self._append_console_log("Pick both 'P' and 'pP' (or 'sP') on a trace to invert for focal depth.")
 
     def action_open_network_loc_dialog(self) -> None:
-        all_picks = [pk for tr in self.engine.visible_traces() for pk in tr.picks]
+        all_picks = [
+            pk
+            for tr in self.engine.visible_traces()
+            for pk in tr.picks
+            if is_traveltime_phase(pk.name)
+        ]
         dlg = NetworkLocationDialog(
             all_picks,
             initial_depth=self.engine.current_params.depth,
@@ -275,9 +279,19 @@ class _MainWindowAnalysisMixin:
         if last_pw is not None:
             self.fit_bridge.fitDiagnosticAvailable.emit(last_pw)
             return
-        all_picks = [pk for tr in self.engine.visible_traces() for pk in tr.picks if pk.onset and pk.station]
+        all_picks = [
+            pk
+            for tr in self.engine.visible_traces()
+            for pk in tr.picks
+            if pk.onset and pk.station and is_traveltime_phase(pk.name)
+        ]
         if not all_picks:
-            all_picks = [pk for tr in self.engine.traces for pk in tr.picks if pk.onset and pk.station]
+            all_picks = [
+                pk
+                for tr in self.engine.traces
+                for pk in tr.picks
+                if pk.onset and pk.station and is_traveltime_phase(pk.name)
+            ]
         if len(all_picks) >= 3:
             req = FitModificationRequest(fit_type=FitType.HYPOCENTER_GEIGER)
             self._on_recompute_fit_requested(req)
@@ -358,7 +372,7 @@ class _MainWindowAnalysisMixin:
             az = float(obs.get("azimuth", 0.0))
             ih = float(obs.get("takeoff", 0.0))
             obs_sign = 1.0 if int(obs.get("polarity", 0)) > 0 else -1.0
-            rad = float(p_wave_radiation_pattern(strike, dip, rake, az, ih))
+            rad = float(p_wave_radiation_pattern(strike, dip, rake, ih, az))
             pred_sign = 1.0 if rad >= 0.0 else -1.0
             ident = f"{sta}.{ph}.FM"
             is_excl = (
@@ -382,9 +396,17 @@ class _MainWindowAnalysisMixin:
                     is_outlier=(obs_sign != pred_sign),
                 )
             )
+        unc_deg = float(fm_res.get("fault_plane_uncertainty", 0.0) or 0.0)
+        aux_unc_deg = float(fm_res.get("aux_plane_uncertainty", unc_deg) or unc_deg)
+        qual_grade = str(fm_res.get("quality", "") or "").strip()
+        title_str = (
+            f"Focal Mechanism (SKHASH / Pyrocko — Grade {qual_grade})"
+            if qual_grade
+            else "Focal Mechanism (SKHASH / Pyrocko)"
+        )
         diag = FitDiagnosticResult(
             fit_type=FitType.FOCAL_MECHANISM,
-            title="First-Motion Focal Mechanism Grid Search",
+            title=title_str,
             converged=bool(fm_res.get("converged", True)),
             iterations=int(fm_res.get("n_obs", len(all_pols))),
             dof=max(0, int(fm_res.get("n_obs", len(all_pols))) - 3),
@@ -394,13 +416,25 @@ class _MainWindowAnalysisMixin:
             outlier_count=sum(1 for r in residuals if r.is_outlier),
             parameters={
                 "strike": ParameterUncertainty(
-                    name="Strike", value=strike, standard_error=0.0, confidence_interval_95=(strike, strike), unit="deg"
+                    name="Strike",
+                    value=strike,
+                    standard_error=unc_deg,
+                    confidence_interval_95=(strike - 2.0 * unc_deg, strike + 2.0 * unc_deg),
+                    unit="deg",
                 ),
                 "dip": ParameterUncertainty(
-                    name="Dip", value=dip, standard_error=0.0, confidence_interval_95=(dip, dip), unit="deg"
+                    name="Dip",
+                    value=dip,
+                    standard_error=unc_deg,
+                    confidence_interval_95=(max(0.0, dip - 2.0 * unc_deg), min(90.0, dip + 2.0 * unc_deg)),
+                    unit="deg",
                 ),
                 "rake": ParameterUncertainty(
-                    name="Rake", value=rake, standard_error=0.0, confidence_interval_95=(rake, rake), unit="deg"
+                    name="Rake",
+                    value=rake,
+                    standard_error=aux_unc_deg,
+                    confidence_interval_95=(rake - 2.0 * aux_unc_deg, rake + 2.0 * aux_unc_deg),
+                    unit="deg",
                 ),
             },
             residuals=residuals,
@@ -427,31 +461,63 @@ class _MainWindowAnalysisMixin:
             FitType.TTFIT_SIMPLEX,
             FitType.SP_DIFF_DEPTH,
         ):
-            from shm_app.seismology.array_loc import locate_network_geiger
+            from shm_app.seismology.array_loc import (
+                is_nonlinloc_available,
+                locate_network_geiger,
+                locate_network_nonlinloc,
+            )
 
-            all_picks = [pk for tr in self.engine.visible_traces() for pk in tr.picks if pk.onset and pk.station]
+            all_picks = [
+                pk
+                for tr in self.engine.visible_traces()
+                for pk in tr.picks
+                if pk.onset and pk.station and is_traveltime_phase(pk.name)
+            ]
             if not all_picks:
-                all_picks = [pk for tr in self.engine.traces for pk in tr.picks if pk.onset and pk.station]
+                all_picks = [
+                    pk
+                    for tr in self.engine.traces
+                    for pk in tr.picks
+                    if pk.onset and pk.station and is_traveltime_phase(pk.name)
+                ]
             if len(all_picks) < 3:
                 self._append_console_log("Cannot re-invert: need at least 3 phase picks across network.")
                 return
 
+            last_diag = getattr(self, "_last_fit_diagnostic", None)
+            last_ctx = getattr(last_diag, "context_data", {}) or {}
+            use_nll = last_ctx.get("solver") == "NONLINLOC" and is_nonlinloc_available()
+
             try:
                 with self._busy_cursor("Re-inverting hypocenter..."):
-                    param, _station_residuals, diag = locate_network_geiger(
-                        all_picks,
-                        depth_km=self.engine.current_params.depth,
-                        free_depth=(self.engine.current_params.depth_type == 3),
-                        config=self.config,
-                        ttt=self.engine.ttt,
-                        excluded_stations=excluded or None,
-                        weight_overrides=weight_overrides,
-                        return_diagnostics=True,
-                    )
+                    if use_nll:
+                        param, _station_residuals, diag = locate_network_nonlinloc(
+                            all_picks,
+                            depth_km=self.engine.current_params.depth,
+                            free_depth=(self.engine.current_params.depth_type == 3),
+                            config=self.config,
+                            ttt=self.engine.ttt,
+                            excluded_stations=excluded or None,
+                            weight_overrides=weight_overrides,
+                            return_diagnostics=True,
+                            velocity_model=str(last_ctx.get("velocity_model") or "IASP91"),
+                        )
+                    else:
+                        param, _station_residuals, diag = locate_network_geiger(
+                            all_picks,
+                            depth_km=self.engine.current_params.depth,
+                            free_depth=(self.engine.current_params.depth_type == 3),
+                            config=self.config,
+                            ttt=self.engine.ttt,
+                            excluded_stations=excluded or None,
+                            weight_overrides=weight_overrides,
+                            return_diagnostics=True,
+                        )
                     self._on_adopt_network_loc(param)
                     self.fit_bridge.fitDiagnosticAvailable.emit(diag)
+                solver_tag = "NonLinLoc" if use_nll else "Geiger"
                 self._append_console_log(
-                    f"Re-inverted Geiger hypocenter: Lat={param.lat:+.3f}, Lon={param.lon:+.3f}, "
+                    f"Re-inverted {solver_tag} hypocenter: Lat={param.lat:+.3f}, Lon={param.lon:+.3f}, "
                     f"Depth={param.depth:.1f} km, RMSE={diag.rmse:.3f} s"
                 )
             except Exception as exc:
@@ -616,7 +682,12 @@ class _MainWindowAnalysisMixin:
                     if not active_pols:
                         self._append_console_log("Cannot recompute focal mechanism: all polarity observations are excluded.")
                         return
-                    fm_res = solve_focal_mechanism(active_pols)
+                    known_mw = (
+                        float(p.mag_mw)
+                        if getattr(p, "mag_mw", 0.0) > 0.0
+                        else (float(p.mag_ml) if getattr(p, "mag_ml", 0.0) > 0.0 else None)
+                    )
+                    fm_res = solve_focal_mechanism(active_pols, mw=known_mw)
                     fm_payload, diag = self._build_focal_mech_diagnostic(
                         fm_res,
                         all_pols,
@@ -628,9 +699,10 @@ class _MainWindowAnalysisMixin:
                     setattr(p, "focal_mechanism", fm_payload)
                     self.fit_bridge.fitDiagnosticAvailable.emit(diag)
                     self._append_console_log(
-                        f"Recomputed Focal Mechanism ({fm_res['n_obs']} active polarities): "
-                        f"Strike={fm_res['strike']:.1f}°, Dip={fm_res['dip']:.1f}°, Rake={fm_res['rake']:.1f}° "
-                        f"(misfit={fm_res['misfit_ratio']:.2f})"
+                        f"Recomputed Focal Mechanism ({fm_res.get('solver', 'SKHASH')}, Q={fm_res.get('quality', '?')}, {fm_res['n_obs']} active polarities): "
+                        f"Strike={fm_res['strike']:.1f}° ± {fm_res.get('fault_plane_uncertainty', 0.0):.1f}°, "
+                        f"Dip={fm_res['dip']:.1f}°, Rake={fm_res['rake']:.1f}° "
+                        f"(misfit={fm_res['misfit_ratio']:.2f}, STDR={fm_res.get('stdr', 0.0):.2f})"
                     )
             except Exception as exc:
                 self._append_console_log(f"Focal mechanism re-fit error: {exc}")
@@ -872,6 +944,20 @@ class _MainWindowAnalysisMixin:
     def _on_ml_measurements_changed(self) -> None:
         self.refresh_views(reset_time=False)
 
+    def _on_ml_window_delete_requested(self, trace_idx: int) -> None:
+        from shm_app.gui.dialog_ml import LocalMagnitudeDialog
+
+        if not (0 <= trace_idx < len(self.engine.traces)):
+            return
+        tr = self.engine.traces[trace_idx]
+        self._push_undo("Delete ml window")
+        if self.engine.delete_ml_measurement(trace_idx):
+            self.refresh_views(reset_time=False)
+            dlg = self._find_open_dialog(LocalMagnitudeDialog)
+            if dlg is not None:
+                dlg.refresh()
+            self.status_bar.showMessage(f"Deleted ml measurement on {tr.station} {tr.comp}.", 3000)
+
     def _on_ml_window_selected(self, trace_idx: int, rel_lo: float, rel_hi: float) -> None:
         from shm_app.gui.dialog_ml import LocalMagnitudeDialog
 
@@ -1019,7 +1105,12 @@ class _MainWindowAnalysisMixin:
                     self._append_console_log(msg)
                     self.status_bar.showMessage(msg, 5000)
                     return None
-                fm_res = solve_focal_mechanism(pols)
+                known_mw = (
+                    float(p.mag_mw)
+                    if getattr(p, "mag_mw", 0.0) > 0.0
+                    else (float(p.mag_ml) if getattr(p, "mag_ml", 0.0) > 0.0 else None)
+                )
+                fm_res = solve_focal_mechanism(pols, mw=known_mw)
                 fm_payload, diag = self._build_focal_mech_diagnostic(fm_res, pols)
                 self._last_focal_mechanism = fm_payload
                 self.engine.last_focal_mechanism = fm_payload
@@ -1029,9 +1120,10 @@ class _MainWindowAnalysisMixin:
                 self.fit_bridge.fitDiagnosticAvailable.emit(diag)
                 self.fit_dock.display_focal_mechanism(fm_payload, switch_tab=True)
             msg = (
-                f"Focal Mechanism ({fm_res['n_obs']} polarities): "
-                f"Strike={fm_res['strike']:.1f}°, Dip={fm_res['dip']:.1f}°, Rake={fm_res['rake']:.1f}° "
-                f"(misfit={fm_res['misfit_ratio']:.2f})"
+                f"Focal Mechanism ({fm_res.get('solver', 'SKHASH')}, Q={fm_res.get('quality', '?')}, {fm_res['n_obs']} pol): "
+                f"Strike={fm_res['strike']:.1f}° ± {fm_res.get('fault_plane_uncertainty', 0.0):.1f}°, "
+                f"Dip={fm_res['dip']:.1f}°, Rake={fm_res['rake']:.1f}° "
+                f"(misfit={fm_res['misfit_ratio']:.2f}, STDR={fm_res.get('stdr', 0.0):.2f})"
             )
             self._append_console_log(msg)
             self.status_bar.showMessage(msg, 6000)

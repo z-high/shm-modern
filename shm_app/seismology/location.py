@@ -245,6 +245,15 @@ def fit_depth_phase(
     }
 
 
+NON_TRAVELTIME_PHASES = frozenset({"ML", "MB", "MS", "M_L", "AMPL"})
+
+
+def is_traveltime_phase(name: Optional[str]) -> bool:
+    """Return True if *name* denotes a seismic arrival phase (not an amplitude/magnitude marker)."""
+    ph = (name or "").strip().upper()
+    return bool(ph) and ph not in NON_TRAVELTIME_PHASES
+
+
 def locate_network_geiger(
     picks: List[PhasePick],
     depth_km: float = 33.0,
@@ -274,7 +283,7 @@ def locate_network_geiger(
     cfg = config or get_config()
     tm = ttt or get_ttt_manager(cfg.inputs_dir)
 
-    valid_picks = [p for p in picks if p.onset and p.station]
+    valid_picks = [p for p in picks if p.onset and p.station and is_traveltime_phase(p.name)]
     if not valid_picks:
         raise ValueError("No valid phase picks provided for network location")
 

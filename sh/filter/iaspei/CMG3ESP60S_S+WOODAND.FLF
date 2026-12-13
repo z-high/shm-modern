@@ -1,0 +1,26 @@
+! filter produced by catflf
+! TF_VEL_S+WOODAND div TF_VEL_S+CMG3ESP60S
+! filter produced by catflf
+! CMG3ESP60S_S+WOODAND_x mul iaspei/BP_BORDERS_WOODAND
+! filter produced by catflf
+! CMG3ESP60S_S+WOODAND_operation mul tmpfil_bp_0.017_100_1
+1357913578
+1
+0.000902351
+7
+(-0.074,0.074)
+(-0.074,-0.074)
+(-1005.31,0)
+(-502.65,0)
+(-1130.97,0)
+(0,0)
+(0,0)
+8
+(-5.49779,-5.60886)
+(-5.49779,5.60886)
+(-0.0444031,-0.0444336)
+(-444.199,444.288)
+(-0.0444183,0.0444488)
+(-444.199,-444.288)
+(-0.106873,4.67298e-09)
+(-628.105,-2.74647e-05)

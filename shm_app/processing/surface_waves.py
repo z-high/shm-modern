@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
+from scipy import signal
 
 from shm_app.core.models import Trace
 from shm_app.processing.filters import restitute_ground_displacement_nm
@@ -17,54 +18,35 @@ def _fft_zero_phase_bandpass(
     f_hi: float,
     taper_frac: float = 0.05,
 ) -> np.ndarray:
-    """Pure-NumPy zero-phase flat-top raised-cosine FFT bandpass filter."""
+    """Zero-phase 4th-order Butterworth SOS bandpass filter backed by ``scipy.signal``."""
     x = np.asarray(data, dtype=np.float64)
     n = x.size
     if n < 8 or dt <= 0.0:
         return x.copy()
 
     # Linear detrend to prevent long-period baseline drift leakage into 18-22 s band
-    idx = np.arange(n, dtype=np.float64)
-    idx_mean = 0.5 * (n - 1)
-    x_mean = float(np.mean(x))
-    denom = float(np.sum((idx - idx_mean) ** 2))
-    slope = float(np.sum((idx - idx_mean) * (x - x_mean)) / denom) if denom > 0.0 else 0.0
-    x_dt = (x - x_mean) - slope * (idx - idx_mean)
+    x_dt = signal.detrend(x, type="linear")
 
     if taper_frac > 0.0 and n > 10:
-        m = max(1, int(round(n * taper_frac)))
-        win = 0.5 * (1.0 - np.cos(math.pi * np.arange(m, dtype=np.float64) / m))
-        x_dt[:m] *= win
-        x_dt[-m:] *= win[::-1]
+        alpha = min(1.0, max(0.0, 2.0 * float(taper_frac)))
+        x_dt = x_dt * signal.windows.tukey(n, alpha=alpha)
 
-    nfft = 8192
-    while nfft < 2 * n:
-        nfft <<= 1
+    fs = 1.0 / float(dt)
+    nyq = 0.5 * fs
+    fl_base = max(1e-5, min(float(f_lo), float(f_hi)))
+    fh_base = min(nyq * 0.96, max(float(f_lo), float(f_hi)))
+    fl = max(1e-5, 0.80 * fl_base)
+    fh = min(nyq * 0.98, 1.20 * fh_base)
+    if fl >= fh:
+        fl = fl_base
+        fh = max(fl * 1.05, fh_base)
+        if fh >= nyq:
+            fh = nyq * 0.98
+            fl = min(fl, fh * 0.5)
 
-    freqs = np.fft.rfftfreq(nfft, d=dt)
-    nyq = 0.5 / dt
-    fl_base = max(1e-5, min(f_lo, f_hi))
-    fh_base = min(nyq * 0.96, max(f_lo, f_hi))
-    fl = 0.97 * fl_base
-    fh = min(nyq * 0.98, 1.03 * fh_base)
-    fl_stop = 0.70 * fl_base
-    fh_stop = min(nyq, 1.30 * fh_base)
-
-    resp = np.zeros_like(freqs, dtype=np.float64)
-    pass_mask = (freqs >= fl) & (freqs <= fh)
-    resp[pass_mask] = 1.0
-
-    lo_skirt = (freqs >= fl_stop) & (freqs < fl)
-    if np.any(lo_skirt) and fl > fl_stop:
-        resp[lo_skirt] = 0.5 * (1.0 - np.cos(math.pi * (freqs[lo_skirt] - fl_stop) / (fl - fl_stop)))
-
-    hi_skirt = (freqs > fh) & (freqs <= fh_stop)
-    if np.any(hi_skirt) and fh_stop > fh:
-        resp[hi_skirt] = 0.5 * (1.0 + np.cos(math.pi * (freqs[hi_skirt] - fh) / (fh_stop - fh)))
-
-    resp[0] = 0.0
-    spec = np.fft.rfft(x_dt, n=nfft) * resp
-    return np.fft.irfft(spec, n=nfft)[:n]
+    sos = signal.butter(4, [fl, fh], btype="bandpass", fs=fs, output="sos")
+    padlen = min(3 * (2 * sos.shape[0] + 1), max(0, n - 1))
+    return np.asarray(signal.sosfiltfilt(sos, x_dt, padlen=padlen), dtype=np.float64)
 
 
 def _parabolic_extremum(seg: np.ndarray, idx: int) -> Tuple[float, float]:
@@ -92,11 +74,12 @@ def find_surface_wave_amplitude(
 ) -> Dict[str, Any]:
     """M-22: 18-22 s surface wave amplitude finder and Prague Ms estimator.
 
-    Bandpass-filters the trace in pure NumPy to [1/period_hi, 1/period_lo] Hz
-    (default 0.04545 - 0.05556 Hz), locates the maximum peak-to-peak half-cycle
-    (and zero-to-peak amplitude), estimates dominant period T in [period_lo, period_hi],
-    and computes Prague Ms = log10(A_um / T) + 1.66 * log10(Delta_deg) + 3.3
-    matching ``array_loc.compute_magnitude_ms`` unit conventions (ampl_nm in nm).
+    Bandpass-filters the trace via ``scipy.signal`` zero-phase 4th-order Butterworth SOS
+    to [1/period_hi, 1/period_lo] Hz (default 0.04545 - 0.05556 Hz), locates the maximum
+    peak-to-peak half-cycle (and zero-to-peak amplitude), estimates dominant period T
+    in [period_lo, period_hi], and computes Prague
+    Ms = log10(A_um / T) + 1.66 * log10(Delta_deg) + 3.3 matching
+    ``array_loc.compute_magnitude_ms`` unit conventions (ampl_nm in nm).
     """
     if not math.isfinite(tr.delta) or tr.delta <= 0.0 or tr.length < 8:
         raise ValueError("Trace must have positive finite delta and at least 8 samples.")

@@ -1,0 +1,24 @@
+! filter produced by catflf
+! TF_VEL_S+WOODAND div TF_VEL_S+LE3D5
+! filter produced by catflf
+! LE3D5_S+WOODAND_x mul iaspei/BP_BORDERS_WOODAND
+! filter produced by catflf
+! LE3D5_S+WOODAND_operation mul tmpfil_hp_0.25__2
+1357913578
+1
+820.987
+5
+(-0.885,0.887)
+(-0.885,-0.887)
+(-0.427,0)
+(0,0)
+(0,0)
+8
+(-5.49779,-5.60886)
+(-5.49779,5.60886)
+(-0.0444031,-0.0444336)
+(-444.199,444.288)
+(-0.0444183,0.0444488)
+(-444.199,-444.288)
+(-1.11072,1.11072)
+(-1.11072,-1.11072)

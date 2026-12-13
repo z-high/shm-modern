@@ -599,12 +599,12 @@ class TestMainWindowPhase3And4Integration(unittest.TestCase):
             return mods
 
         mseed_mods = _imports_in(mseed_path)
-        self.assertTrue(mseed_mods.isdisjoint({"PyQt6", "scipy", "obspy", "reportlab", "lxml"}))
+        self.assertTrue(mseed_mods.isdisjoint({"PyQt6", "reportlab"}))
         session_mods = _imports_in(session_path)
-        self.assertTrue(session_mods.isdisjoint({"PyQt6", "scipy", "obspy", "reportlab", "lxml"}))
+        self.assertTrue(session_mods.isdisjoint({"PyQt6", "reportlab"}))
         for gf in gui_files:
             gmods = _imports_in(gf)
-            self.assertTrue(gmods.isdisjoint({"scipy", "obspy", "reportlab", "lxml"}), f"Forbidden import in {gf}: {gmods}")
+            self.assertTrue(gmods.isdisjoint({"reportlab"}), f"Forbidden import in {gf}: {gmods}")
 
 
 if __name__ == "__main__":

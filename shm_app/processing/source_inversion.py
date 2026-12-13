@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
+from scipy.optimize import least_squares, minimize
 
 from shm_app.core.fit_models import (
     FitDiagnosticResult,
@@ -250,63 +251,31 @@ def _bounded_lm_optimize(
     fixed_t_star: float,
     max_iter: int = 80,
 ) -> Tuple[np.ndarray, float, int, bool]:
-    """Pure-NumPy bounded Levenberg-Marquardt optimizer for log10 spectral fitting."""
-    theta = np.clip(np.asarray(theta0, dtype=np.float64), lb, ub)
+    """Bounded Trust-Region Reflective optimizer for log10 spectral fitting via ``scipy.optimize.least_squares``."""
+    theta_init = np.clip(np.asarray(theta0, dtype=np.float64), lb, ub)
     w = np.asarray(weights, dtype=np.float64)
-    lam = 1e-3
+    sqrt_w = np.sqrt(np.maximum(w, 0.0))
 
-    res, jac = _eval_log10_residual_and_jac(
-        theta, freqs, y_log10, gamma, n_exp, fit_t_star, fixed_t_star
+    def _fun(th: np.ndarray) -> np.ndarray:
+        res, _ = _eval_log10_residual_and_jac(th, freqs, y_log10, gamma, n_exp, fit_t_star, fixed_t_star)
+        return -sqrt_w * res
+
+    def _jac(th: np.ndarray) -> np.ndarray:
+        _, jac = _eval_log10_residual_and_jac(th, freqs, y_log10, gamma, n_exp, fit_t_star, fixed_t_star)
+        return sqrt_w[:, np.newaxis] * jac
+
+    opt = least_squares(
+        _fun,
+        theta_init,
+        jac=_jac,
+        bounds=(lb, ub),
+        method="trf",
+        max_nfev=max(20, int(max_iter) * 4),
     )
-    cost = float(np.sum(w * (res * res)))
-    converged = False
-    iters = 0
-
-    for it in range(1, max_iter + 1):
-        iters = it
-        jw = jac * w[:, np.newaxis]
-        jt_w_j = jac.T @ jw
-        jt_w_r = jw.T @ res
-
-        diag = np.maximum(np.diag(jt_w_j), 1e-8)
-        accepted = False
-        for _ in range(12):
-            mat = jt_w_j + lam * np.diag(diag)
-            try:
-                step = np.linalg.solve(mat, jt_w_r)
-            except np.linalg.LinAlgError:
-                step = np.linalg.pinv(mat) @ jt_w_r
-
-            cand = np.clip(theta + step, lb, ub)
-            actual_step = cand - theta
-            if float(np.linalg.norm(actual_step)) < 1e-10:
-                converged = True
-                accepted = True
-                break
-
-            res_c, jac_c = _eval_log10_residual_and_jac(
-                cand, freqs, y_log10, gamma, n_exp, fit_t_star, fixed_t_star
-            )
-            cost_c = float(np.sum(w * (res_c * res_c)))
-            if cost_c <= cost:
-                rel_impr = (cost - cost_c) / max(cost, 1e-18)
-                theta = cand
-                res = res_c
-                jac = jac_c
-                cost = cost_c
-                lam = max(lam * 0.3, 1e-9)
-                accepted = True
-                if rel_impr < 1e-10 and float(np.linalg.norm(actual_step)) < 1e-6:
-                    converged = True
-                break
-            lam = min(lam * 5.0, 1e9)
-
-        if converged or not accepted:
-            if not accepted:
-                converged = True
-            break
-
-    return theta, cost, iters, converged
+    theta_opt = np.clip(np.asarray(opt.x, dtype=np.float64), lb, ub)
+    res_f, _ = _eval_log10_residual_and_jac(theta_opt, freqs, y_log10, gamma, n_exp, fit_t_star, fixed_t_star)
+    cost = float(np.sum(w * (res_f * res_f)))
+    return theta_opt, cost, int(opt.nfev), bool(opt.success)
 
 
 def _bounded_nelder_mead(
@@ -322,10 +291,9 @@ def _bounded_nelder_mead(
     fixed_t_star: float,
     max_iter: int = 200,
 ) -> Tuple[np.ndarray, float, int]:
-    """Pure-NumPy bounded Nelder-Mead simplex polish/fallback."""
+    """Bounded Nelder-Mead simplex polish/fallback via ``scipy.optimize.minimize``."""
     x0 = np.clip(np.asarray(theta0, dtype=np.float64), lb, ub)
     w = np.asarray(weights, dtype=np.float64)
-    n = x0.size
 
     def obj(x: np.ndarray) -> float:
         xc = np.clip(x, lb, ub)
@@ -334,60 +302,15 @@ def _bounded_nelder_mead(
         r = y_log10 - pred
         return float(np.sum(w * (r * r)))
 
-    simplex = [x0.copy()]
-    span = np.maximum(ub - lb, 1e-6)
-    for i in range(n):
-        v = x0.copy()
-        delta = max(0.05 * abs(v[i]), 0.02 * span[i], 1e-3)
-        if v[i] + delta <= ub[i]:
-            v[i] += delta
-        else:
-            v[i] = max(lb[i], v[i] - delta)
-        simplex.append(v)
-
-    fvals = [obj(v) for v in simplex]
-    iters = 0
-    for it in range(1, max_iter + 1):
-        iters = it
-        order = sorted(range(n + 1), key=lambda idx: fvals[idx])
-        simplex = [simplex[idx] for idx in order]
-        fvals = [fvals[idx] for idx in order]
-
-        if max(float(np.linalg.norm(simplex[i] - simplex[0])) for i in range(1, n + 1)) < 1e-7:
-            break
-
-        centroid = np.mean(simplex[:-1], axis=0)
-        xr = np.clip(centroid + 1.0 * (centroid - simplex[-1]), lb, ub)
-        fr = obj(xr)
-
-        if fvals[0] <= fr < fvals[-2]:
-            simplex[-1], fvals[-1] = xr, fr
-        elif fr < fvals[0]:
-            xe = np.clip(centroid + 2.0 * (xr - centroid), lb, ub)
-            fe = obj(xe)
-            if fe < fr:
-                simplex[-1], fvals[-1] = xe, fe
-            else:
-                simplex[-1], fvals[-1] = xr, fr
-        else:
-            if fr < fvals[-1]:
-                xc = np.clip(centroid + 0.5 * (xr - centroid), lb, ub)
-                fc_val = obj(xc)
-                if fc_val <= fr:
-                    simplex[-1], fvals[-1] = xc, fc_val
-                    continue
-            else:
-                xc = np.clip(centroid - 0.5 * (centroid - simplex[-1]), lb, ub)
-                fc_val = obj(xc)
-                if fc_val < fvals[-1]:
-                    simplex[-1], fvals[-1] = xc, fc_val
-                    continue
-            for i in range(1, n + 1):
-                simplex[i] = np.clip(simplex[0] + 0.5 * (simplex[i] - simplex[0]), lb, ub)
-                fvals[i] = obj(simplex[i])
-
-    best_idx = int(np.argmin(fvals))
-    return np.clip(simplex[best_idx], lb, ub), float(fvals[best_idx]), iters
+    res = minimize(
+        obj,
+        x0,
+        method="Nelder-Mead",
+        bounds=list(zip(lb.tolist(), ub.tolist())),
+        options={"maxiter": int(max_iter), "xatol": 1e-7, "fatol": 1e-9},
+    )
+    x_best = np.clip(np.asarray(res.x, dtype=np.float64), lb, ub)
+    return x_best, float(obj(x_best)), int(res.nit)
 
 
 def invert_source_spectrum(

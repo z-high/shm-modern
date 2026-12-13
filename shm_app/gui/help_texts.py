@@ -743,6 +743,16 @@ HELP_TEXTS: Dict[str, Tuple[str, str, str]] = {
         "Loaded traces.",
         "NORM SW",
     ),
+    "color_components": (
+        "Colors traces and left-margin strips by seismic component (Z/L: blue, N/R: teal, E/T: violet) for instant visual separation.",
+        "",
+        "",
+    ),
+    "show_theo_phases": (
+        "Shows or hides theoretical travel-time arrival markers (Pg, Sg, P, S, ...) on the waveform canvas without deleting picks or residuals.",
+        "",
+        "",
+    ),
 }
 
 

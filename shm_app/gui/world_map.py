@@ -45,7 +45,6 @@ from shm_app.gui.map_helpers import (
     get_country_polygons,
     great_circle_segments,
     load_world_countries,
-    split_antimeridian_polyline,
 )
 from shm_app.gui.ui_helpers import apply_c_locale, cleanup_mpl_canvases, disable_button_autodefault
 from shm_app.plugins.live_service import (
@@ -404,7 +403,7 @@ class WorldMapDialog(QDialog):
         )
         insp_l.addWidget(self.btn_select_traces)
 
-        self.btn_adopt_event = QPushButton("Set as Active Event (Parameter Box)")
+        self.btn_adopt_event = QPushButton("Set as Active Event")
         self.btn_adopt_event.clicked.connect(self._on_adopt_selected_event)
         register_tutorial_help(
             self.btn_adopt_event,
@@ -461,7 +460,7 @@ class WorldMapDialog(QDialog):
             "<span style='color:#4fc3f7'>▲</span> GRF Array &nbsp; "
             "<span style='color:#66bb6a'>▲</span> GRSN &nbsp; "
             "<span style='color:#7e8fa4'>▲</span> Other DB Stations<br>"
-            "<span style='color:#ff5252'>★</span> Active Event (Param Box) &nbsp; "
+            "<span style='color:#ff5252'>★</span> Active Event &nbsp; "
             "<span style='color:#3fb950'>●</span> Live Ready &nbsp; "
             "<span style='color:#00e5ff'>●</span> Live Loaded<br>"
             "<span style='color:#d29922'>●</span> Live Waiting / Fetching &nbsp; "
@@ -682,7 +681,7 @@ class WorldMapDialog(QDialog):
         for spine in ax.spines.values():
             spine.set_color("#30363d")
 
-        self.fig.subplots_adjust(left=0.065, right=0.985, top=0.965, bottom=0.095)
+        self.fig.subplots_adjust(left=0.09, right=0.985, top=0.965, bottom=0.10)
         self.canvas.draw_idle()
 
     def _draw_basemap(self, ax: Any, span_lon: float) -> None:
@@ -903,8 +902,19 @@ class WorldMapDialog(QDialog):
                     linewidths=0.9,
                     zorder=10,
                 )
-                lbl = f" ★ M{ev.magnitude:.1f}" if ev.magnitude > 0 else " ★ Active Event"
-                ax.text(ev.lon, ev.lat, lbl, color="#ff8a80", fontsize=8.5, fontweight="bold", va="bottom", zorder=10)
+                lbl = f"M{ev.magnitude:.1f}" if ev.magnitude > 0 else "Active Event"
+                ax.annotate(
+                    lbl,
+                    (ev.lon, ev.lat),
+                    xytext=(7, -10),
+                    textcoords="offset points",
+                    color="#ff8a80",
+                    fontsize=8.5,
+                    fontweight="bold",
+                    va="top",
+                    bbox=dict(boxstyle="round,pad=0.15", facecolor="#0d1117", edgecolor="none", alpha=0.72),
+                    zorder=10,
+                )
                 self._pickable_targets.append({"kind": "event", "id": ev.event_id, "lat": ev.lat, "lon": ev.lon, "item": ev, "prio": 5})
 
     def hit_test(self, x_disp: float, y_disp: float, max_px: float = 14.0) -> Optional[Dict[str, Any]]:

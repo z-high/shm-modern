@@ -9,6 +9,7 @@ import warnings
 from numpy.linalg import LinAlgError
 
 from PyQt6.QtCore import QLocale
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QAbstractSpinBox, QComboBox, QPushButton, QWidget
 
 from shm_app.gui.collapsible import CollapsibleSection
@@ -393,6 +394,16 @@ QPushButton#magnifier_toggle_btn:checked {
     font-weight: bold;
 }
 """
+
+
+def get_app_icon() -> QIcon:
+    """Return the SHM-Modern application QIcon (SVG with PNG fallback)."""
+    icon = QIcon()
+    for fname in ("shm_icon.svg", "shm_icon.png"):
+        path = os.path.join(_ICONS_DIR, fname)
+        if os.path.isfile(path):
+            icon.addFile(path)
+    return icon
 
 
 def get_dark_stylesheet() -> str:

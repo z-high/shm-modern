@@ -7,7 +7,6 @@ import os
 from typing import Any, Dict, Optional
 import numpy as np
 
-from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -31,6 +30,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
 from shm_app.core.config_station import SHMConfig, get_config
+from shm_app.gui.collapsible import CollapsibleSection
 from shm_app.gui.help_texts import register_tutorial_help
 from shm_app.gui.ui_helpers import (
     apply_c_locale,
@@ -70,10 +70,12 @@ class FilterDialog(QDialog):
         tab_sim = QWidget()
         sim_l = QVBoxLayout(tab_sim)
         sim_grid = QGridLayout()
+        sim_grid.setSpacing(6)
         self.sim_combo = QComboBox()
         self.sim_combo.addItems(["NONE"] + STANDARD_SIMULATION_FILTERS)
         self.sim_combo.setCurrentText("WWSSN_SP")
         self.sim_combo.currentTextChanged.connect(self._update_preview)
+        self.sim_combo.setVisible(False)
         sim_l.addWidget(QLabel("Select Standard Seismometer Simulation / Restitution Filter:"))
         sim_l.addWidget(self.sim_combo)
 
@@ -165,7 +167,12 @@ class FilterDialog(QDialog):
         self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs)
 
-        # Execution options (two compact rows so checkboxes never clip horizontally)
+        # Collapsible Execution Options (QGIS-style)
+        self.sec_adv_opts = CollapsibleSection(
+            "Advanced Filter Options",
+            expanded=False,
+            summary="AUTO · Demean",
+        )
         opt_grid = QGridLayout()
         opt_grid.setSpacing(6)
         self.mode_combo = QComboBox()
@@ -179,6 +186,27 @@ class FilterDialog(QDialog):
         self.chk_zero_phase.setChecked(False)
         self.chk_zero_phase.toggled.connect(self._update_preview)
 
+        def _sync_adv_summary(*_args) -> None:
+            parts = [self.mode_combo.currentText().split(" ")[0]]
+            if self.chk_demean.isChecked():
+                parts.append("Demean")
+            if self.chk_zero_phase.isChecked():
+                parts.append("Zero-Phase")
+            if self.chk_lpc.isChecked():
+                parts.append("LPC")
+            if self.chk_autocut.isChecked():
+                parts.append("Autocut")
+            self.sec_adv_opts.set_summary(" · ".join(parts))
+
+        for sig in (
+            self.mode_combo.currentIndexChanged,
+            self.chk_demean.toggled,
+            self.chk_lpc.toggled,
+            self.chk_autocut.toggled,
+            self.chk_zero_phase.toggled,
+        ):
+            sig.connect(_sync_adv_summary)
+
         opt_grid.addWidget(QLabel("Implementation:"), 0, 0)
         opt_grid.addWidget(self.mode_combo, 0, 1)
         opt_grid.addWidget(self.chk_demean, 0, 2)
@@ -186,12 +214,13 @@ class FilterDialog(QDialog):
         opt_grid.addWidget(self.chk_autocut, 1, 1, 1, 2)
         opt_grid.addWidget(self.chk_zero_phase, 1, 3)
         opt_grid.setColumnStretch(4, 1)
-        layout.addLayout(opt_grid)
+        self.sec_adv_opts.add_layout(opt_grid)
+        layout.addWidget(self.sec_adv_opts)
 
         # Live Bode frequency response plot
         self.fig = Figure(figsize=(6, 2.5), dpi=90, facecolor="#10141d")
         self.canvas = FigureCanvas(self.fig)
-        layout.addWidget(self.canvas)
+        layout.addWidget(self.canvas, 1)
 
         # Buttons
         btn_h = QHBoxLayout()
@@ -199,6 +228,7 @@ class FilterDialog(QDialog):
         btn_h.addWidget(self.expr_lbl)
         btn_h.addStretch(1)
         btn_apply = QPushButton("Apply Filter")
+        btn_apply.setProperty("primary", True)
         btn_apply.clicked.connect(self._on_apply)
         btn_remove = QPushButton("Unfilter (NONE)")
         btn_remove.clicked.connect(self._on_unfilter)

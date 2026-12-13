@@ -48,7 +48,7 @@ class ReadDataDialog(QDialog):
     def __init__(self, config: Optional[SHMConfig] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Open Waveforms")
-        self.resize(740, 440)
+        self.resize(740, 360)
         self.config = config or get_config()
         self.loaded_traces: List[Trace] = []
         self.append_mode: bool = False
@@ -61,7 +61,7 @@ class ReadDataDialog(QDialog):
         grf_gse_path = os.path.join(self.config.data_examples_dir, "gse", "GRF_031102_0225.GSE")
         grsn1_gse_path = os.path.join(self.config.data_examples_dir, "gse", "GRSN_031002_2334.GSE")
         grsn2_gse_path = os.path.join(self.config.data_examples_dir, "gse", "GRSN_031102_0224.GSE")
-        missing_ex_tip = "Requires external SHM_ROOT data-examples/ (not found)"
+        missing_ex_tip = "Example dataset not found in current SHM_ROOT data-examples/ directory"
 
         grp_opt = QGroupBox("Data Source && Stream Options")
         form = QFormLayout(grp_opt)
@@ -185,7 +185,7 @@ class ReadDataDialog(QDialog):
             if not available:
                 btn.setToolTip(missing_ex_tip)
         if not any(avail for _, avail in ex_targets):
-            self.sec_examples.set_summary("Requires external data-examples/")
+            self.sec_examples.set_summary("data-examples/ not found")
 
         ex_grid.addWidget(self.btn_ex_mseed, 0, 0)
         ex_grid.addWidget(self.btn_ex_grf_gse, 0, 1)
@@ -205,10 +205,7 @@ class ReadDataDialog(QDialog):
         act_h.addWidget(btn_sxml)
         act_h.addStretch(1)
         btn_read = QPushButton("Open Waveforms")
-        btn_read.setStyleSheet(
-            "QPushButton { background-color: #1c2d42; color: #e6edf3; border: 1px solid #388bfd; font-weight: bold; padding: 5px 14px; }"
-            "QPushButton:hover { background-color: #264060; }"
-        )
+        btn_read.setProperty("primary", True)
         btn_read.clicked.connect(self._execute_read)
         btn_cancel = QPushButton("Cancel")
         btn_cancel.clicked.connect(self.reject)

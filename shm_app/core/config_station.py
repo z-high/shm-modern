@@ -84,6 +84,7 @@ class SHMConfig:
         self.filter_rules: List[Tuple[str, float, float, str]] = []
         self.station_groups: Dict[str, List[str]] = {}
         self.stationxml_channels: List[StationXMLChannel] = []
+        self.obspy_inventories: List[Any] = []
         self.fer = FlinnEngdahlLookup(self.inputs_dir, shm_root=self.shm_root)
 
         self.load_all()
@@ -105,6 +106,7 @@ class SHMConfig:
         self.filter_rules.clear()
         self.station_groups.clear()
         self.stationxml_channels.clear()
+        self.obspy_inventories.clear()
         self.fer = FlinnEngdahlLookup(self.inputs_dir, shm_root=self.shm_root)
         self.load_all()
 
@@ -334,6 +336,8 @@ class SHMConfig:
     def load_stationxml(self, path_or_xml: str) -> StationXMLInventory:
         """Parse FDSN StationXML and merge stations, epoch sensitivities, and channel metadata."""
         inv = parse_stationxml(path_or_xml)
+        if getattr(inv, "obspy_inventory", None) is not None:
+            self.obspy_inventories.append(inv.obspy_inventory)
 
         for sta in inv.stations:
             code = sta.code.strip().upper()
@@ -462,6 +466,20 @@ class SHMConfig:
                 reverse=True,
             )
         return matches[0]
+
+    def get_obspy_response(
+        self,
+        net: str,
+        sta: str,
+        loc: str = "",
+        cha: str = "",
+        epoch: Optional[Union[float, str]] = None,
+    ) -> Optional[Any]:
+        """Return attached ObsPy Response for the given NSLC and optional epoch, if available."""
+        ch = self.get_channel_metadata(net, sta, loc, cha, epoch=epoch)
+        if ch is not None and getattr(ch, "obspy_response", None) is not None:
+            return ch.obspy_response
+        return None
 
     def relative_xy_km(self, stations: List[str], ref_station: str = "CENTRE") -> List[Tuple[float, float, float, float]]:
         """Return [(x_km, y_km, elev_m, vp_kms), ...] for a list of station codes relative to ref_station."""

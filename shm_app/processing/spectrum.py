@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from typing import Dict, Optional, Tuple
 import numpy as np
+from scipy import signal
 
 from shm_app.core.models import Trace
 from shm_app.processing.filters import burg_ar_coeffs
@@ -60,47 +61,41 @@ def compute_welch_power_spectrum(
     n = seg.size
     if n < 2 or tr.delta <= 0:
         return np.array([0.0]), np.array([0.0])
-    if n < 8:
-        x_s = seg - np.mean(seg)
-        nfft_s = 1
-        while nfft_s < n:
-            nfft_s <<= 1
-        half_s = 0.5 * (n - 1)
-        bartlett_s = 1.0 - np.abs((np.arange(n, dtype=np.float64) - half_s) / max(1.0, half_s))
-        w_norm_s = max(1e-30, float(np.sum(bartlett_s ** 2)))
-        spec_s = np.fft.rfft(x_s * bartlett_s, n=nfft_s)
-        psd_s = (np.abs(spec_s) ** 2) / (w_norm_s * (1.0 / tr.delta))
-        freqs_s = np.fft.rfftfreq(nfft_s, d=tr.delta)
-        return freqs_s[1:], psd_s[1:]
 
-    x = seg - np.mean(seg)
+    fs = 1.0 / tr.delta
+    if n < 8:
+        nfft_s = 1 << (n - 1).bit_length()
+        freqs_s, psd_s = signal.welch(
+            seg,
+            fs=fs,
+            window="bartlett",
+            nperseg=n,
+            noverlap=0,
+            nfft=nfft_s,
+            detrend="constant",
+            return_onesided=False,
+            scaling="density",
+        )
+        idx_hi = nfft_s // 2 + 1
+        return np.abs(freqs_s[1:idx_hi]), psd_s[1:idx_hi]
+
     k = max(1, int(num_windows))
     win_len = max(8, n // k)
-    nfft = 1
-    while nfft < win_len:
-        nfft <<= 1
-
-    step = max(1, win_len // 2) if overlap else win_len
-    # Bartlett triangular window matching Numerical Recipes spctrm
-    half = 0.5 * (win_len - 1)
-    bartlett = 1.0 - np.abs((np.arange(win_len, dtype=np.float64) - half) / max(1.0, half))
-    w_norm = float(np.sum(bartlett ** 2))
-
-    psd_accum = np.zeros(nfft // 2 + 1, dtype=np.float64)
-    count = 0
-    for start in range(0, max(1, n - win_len + 1), step):
-        chunk = x[start : start + win_len]
-        if chunk.size < win_len:
-            chunk = np.pad(chunk, (0, win_len - chunk.size))
-        w_chunk = (chunk - np.mean(chunk)) * bartlett
-        spec = np.fft.rfft(w_chunk, n=nfft)
-        psd_accum += (np.abs(spec) ** 2) / max(1e-30, w_norm * (1.0 / tr.delta))
-        count += 1
-
-    if count > 0:
-        psd_accum /= count
-    freqs = np.fft.rfftfreq(nfft, d=tr.delta)
-    return freqs[1:], psd_accum[1:]
+    nfft = 1 << (win_len - 1).bit_length()
+    noverlap = win_len - max(1, win_len // 2) if overlap else 0
+    freqs, psd = signal.welch(
+        seg,
+        fs=fs,
+        window="bartlett",
+        nperseg=win_len,
+        noverlap=noverlap,
+        nfft=nfft,
+        detrend="constant",
+        return_onesided=False,
+        scaling="density",
+    )
+    idx_hi = nfft // 2 + 1
+    return np.abs(freqs[1:idx_hi]), psd[1:idx_hi]
 
 
 def compute_mem_spectrum(
@@ -175,27 +170,24 @@ def compute_spectrogram(
     n = tr.length
     win_samps = max(8, min(n, int(round(win_length_sec / dt))))
     step_samps = max(1, int(round(step_sec / dt))) if (step_sec and step_sec > 0) else max(1, win_samps // 4)
-
-    nfft = 1
-    while nfft < win_samps:
-        nfft <<= 1
-
-    # Hann window matching 0.5*(1 - cos(2*pi*i/(L-1))) in spcwork.c
-    hann = 0.5 * (1.0 - np.cos(2.0 * math.pi * np.arange(win_samps, dtype=np.float64) / max(1, win_samps - 1)))
-    starts = list(range(0, max(1, n - win_samps + 1), step_samps))
-    freqs = np.fft.rfftfreq(nfft, d=dt)
-    times = np.array([(s + 0.5 * win_samps) * dt for s in starts], dtype=np.float64)
-
-    spec_mat = np.zeros((freqs.size, len(starts)), dtype=np.float64)
+    nfft = 1 << (win_samps - 1).bit_length()
+    hann = signal.windows.hann(win_samps, sym=True)
     x = tr.data - np.mean(tr.data)
-    for idx, s in enumerate(starts):
-        chunk = x[s : s + win_samps]
-        if chunk.size < win_samps:
-            chunk = np.pad(chunk, (0, win_samps - chunk.size))
-        w_chunk = (chunk - np.mean(chunk)) * hann
-        f_val = np.abs(np.fft.rfft(w_chunk, n=nfft))
-        spec_mat[:, idx] = 20.0 * np.log10(np.maximum(f_val, 1e-12))
-
+    if x.size < win_samps:
+        x = np.pad(x, (0, win_samps - x.size))
+    freqs, raw_times, zxx = signal.stft(
+        x,
+        fs=1.0 / dt,
+        window=hann,
+        nperseg=win_samps,
+        noverlap=win_samps - step_samps,
+        nfft=nfft,
+        detrend="constant",
+        boundary=None,
+        padded=False,
+    )
+    times = np.asarray(raw_times, dtype=np.float64) + 0.5 * dt
+    spec_mat = 20.0 * np.log10(np.maximum(np.abs(zxx) * float(np.sum(hann)), 1e-12))
     return times, freqs, spec_mat
 
 
@@ -224,8 +216,6 @@ from shm_app.processing.source_inversion import (  # noqa: E402
     subtract_noise_quadrature,
 )
 from shm_app.processing.surface_waves import (  # noqa: E402
-    _fft_zero_phase_bandpass,
-    _parabolic_extremum,
     find_surface_wave_amplitude,
     scan_surface_waves,
 )

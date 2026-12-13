@@ -309,7 +309,7 @@ class TestFilterAutocutAndLegacyCompatibility(unittest.TestCase):
                 out_flr_zp = apply_recursive_filter(tr.data, 0.05, stgs_flr, zero_phase=True)
                 self.assertTrue(np.all(np.isfinite(out_flr_zp)))
 
-        # Verify architectural invariant: ZERO PyQt6, scipy, or obspy imports in filters.py
+        # Verify architectural invariant: ZERO PyQt6 imports in filters.py
         filters_path = os.path.abspath(filters_mod.__file__)
         with open(filters_path, "r", encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename=filters_path)
@@ -320,7 +320,7 @@ class TestFilterAutocutAndLegacyCompatibility(unittest.TestCase):
                     imported_roots.add(alias.name.split(".")[0])
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported_roots.add(node.module.split(".")[0])
-        for forbidden in ("PyQt6", "scipy", "obspy"):
+        for forbidden in ("PyQt6",):
             self.assertNotIn(forbidden, imported_roots)
 
 

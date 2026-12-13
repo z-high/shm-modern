@@ -529,7 +529,7 @@ class TestSHCommandEngineP3P4(unittest.TestCase):
         with open(engine_path, "r", encoding="utf-8") as fh:
             tree = ast.parse(fh.read(), filename=engine_path)
 
-        forbidden = {"PyQt6", "scipy", "obspy", "reportlab", "lxml"}
+        forbidden = {"PyQt6", "reportlab"}
         found: list[str] = []
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

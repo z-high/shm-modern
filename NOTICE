@@ -21,6 +21,21 @@ This modernized implementation utilizes the following open-source libraries:
 3. **Matplotlib**
    - License: Matplotlib PSF-based License / BSD-compatible
    - Website: https://matplotlib.org/
+4. **SciPy**
+   - License: BSD 3-Clause License
+   - Website: https://scipy.org/
+5. **ObsPy**
+   - License: GNU Lesser General Public License v3.0 (LGPL-3.0)
+   - Website: https://obspy.org/
+6. **Pyrocko**
+   - License: GNU General Public License v3.0 (GPL-3.0)
+   - Website: https://pyrocko.org/
+7. **USGS SKHASH**
+   - License: CC0 1.0 Universal (Public Domain)
+   - Website: https://code.usgs.gov/esc/SKHASH
+8. **NonLinLoc** (Anthony Lomax)
+   - License: GNU General Public License v3.0 (GPL-3.0)
+   - Website: http://alomax.free.fr/nlloc/
 
 ## Licensing
 

@@ -347,6 +347,8 @@ def _write_event_summary_lines(
 
 def format_ev2view_summary(param: AnalysisParamSet, picks: List[PhasePick]) -> str:
     """Format an event summary report matching SHM's ev2view utility."""
+    reg_name = (param.region_name or "").strip()
+    reg_display = reg_name if reg_name.startswith("[") else f"[{param.region_id}] {reg_name or 'Unknown'}"
     lines = [
         "=" * 74,
         "                 SEISMIC HANDLER EVENT SUMMARY (ev2view)",
@@ -359,7 +361,7 @@ def format_ev2view_summary(param: AnalysisParamSet, picks: List[PhasePick]) -> s
         + (f" (+/- {param.d_depth:.1f} km)" if param.d_depth else ""),
         f"  Distance / BAZ : {param.distance:6.2f} deg   /  {param.azimuth:6.2f} deg",
         f"  Slowness       : {param.slowness:6.2f} s/deg",
-        f"  Source Region  : [{param.region_id}] {param.region_name or 'Unknown'}",
+        f"  Source Region  : {reg_display}",
         f"  Magnitudes     : ML={param.mag_ml:.2f}"
         + (f" (+/- {param.d_ml:.2f})" if param.d_ml > 0 else "")
         + f"  mb={param.mag_mb:.2f}  MS={param.mag_ms:.2f}  mB={param.mag_mbb:.2f}",

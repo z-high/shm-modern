@@ -5,13 +5,13 @@ Butterworth design, seismometer simulation filters, and true ground amplitude re
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import cmath
 import math
 import os
 import re
-from typing import List, Optional, Sequence, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 import warnings
 import numpy as np
+from scipy import signal
 
 from shm_app.core.config_station import SHMConfig, get_config
 from shm_app.core.models import Trace
@@ -236,25 +236,19 @@ def _parse_single_stage(lines: List[str]) -> Optional[FilterStage]:
 
 def evaluate_stage_freq(stage: FilterStage, omega: np.ndarray) -> np.ndarray:
     """Evaluate complex frequency response H(i*omega) for angular frequencies omega (rad/s)."""
+    omega_arr = np.asarray(omega, dtype=np.float64)
     if stage.store_id == 1:
-        # H(i*w) = norm * prod(-z_re + i*(w - z_im)) / prod(-p_re + i*(w - p_im))
-        jw = 1j * omega
-        num = np.full(omega.shape, complex(stage.norm, 0.0), dtype=np.complex128)
-        for z in stage.zeros:
-            num = num * (jw - z)
-        den = np.ones(omega.shape, dtype=np.complex128)
-        for p in stage.poles:
-            den = den * (jw - p)
-        out = np.zeros(omega.shape, dtype=np.complex128)
-        mask = np.abs(den) > 1e-30
-        out[mask] = num[mask] / den[mask]
-        return out
+        w_1d = np.atleast_1d(omega_arr).ravel()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            _, h = signal.freqs_zpk(stage.zeros, stage.poles, stage.norm, worN=w_1d)
+        h = np.where(np.isfinite(h), h, 0.0 + 0.0j).astype(np.complex128)
+        return h.reshape(omega_arr.shape)
 
     elif stage.store_id == 2:
-        freqs = omega / (2.0 * math.pi)
+        freqs = omega_arr / (2.0 * math.pi)
         tab_f = np.asarray(stage.freqs_hz, dtype=np.float64)
         if tab_f.size == 0:
-            return np.zeros(omega.shape, dtype=np.complex128)
+            return np.zeros(omega_arr.shape, dtype=np.complex128)
         tab_a = np.asarray(stage.amplitudes, dtype=np.float64)
         tab_p_raw = np.asarray(stage.phases_deg, dtype=np.float64)
         order = np.argsort(tab_f)
@@ -266,32 +260,16 @@ def evaluate_stage_freq(stage: FilterStage, omega: np.ndarray) -> np.ndarray:
         return amp_interp * np.exp(1j * ph_interp)
 
     elif stage.store_id == 3:
-        # Evaluate digital transfer function on unit circle z^{-1} = exp(-i*omega*dt)
-        z_inv = np.exp(-1j * omega * stage.dt)
-        if stage.sos:
-            z_inv2 = z_inv * z_inv
-            resp = np.full(omega.shape, complex(stage.norm, 0.0), dtype=np.complex128)
-            for row in stage.sos:
-                b0, b1, b2, a0, a1, a2 = [float(v) for v in row]
-                num = b0 + b1 * z_inv + b2 * z_inv2
-                den = a0 + a1 * z_inv + a2 * z_inv2
-                sec_resp = np.zeros(omega.shape, dtype=np.complex128)
-                mask = np.abs(den) > 1e-30
-                sec_resp[mask] = num[mask] / den[mask]
-                resp *= sec_resp
-            return resp
-        num = np.zeros(omega.shape, dtype=np.complex128)
-        for i, a_i in enumerate(stage.num_a):
-            num += a_i * (z_inv ** i)
-        den = np.zeros(omega.shape, dtype=np.complex128)
-        for j, b_j in enumerate(stage.den_b):
-            den += b_j * (z_inv ** j)
-        out = np.zeros(omega.shape, dtype=np.complex128)
-        mask = np.abs(den) > 1e-30
-        out[mask] = stage.norm * num[mask] / den[mask]
-        return out
+        wor_n = np.atleast_1d(omega_arr * stage.dt).ravel()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if stage.sos:
+                _, h = signal.sosfreqz(np.asarray(stage.sos, dtype=np.float64), worN=wor_n)
+            else:
+                _, h = signal.freqz(stage.num_a, stage.den_b, worN=wor_n)
+        h = np.where(np.isfinite(h), stage.norm * h, 0.0 + 0.0j).astype(np.complex128)
+        return h.reshape(omega_arr.shape)
 
-    return np.ones(omega.shape, dtype=np.complex128)
+    return np.ones(omega_arr.shape, dtype=np.complex128)
 
 
 def apply_fft_filter(
@@ -421,71 +399,18 @@ def _normalize_sos(sos: Union[Sequence[Sequence[float]], np.ndarray]) -> np.ndar
     return out
 
 
-def _sosfilt_zi(sos_norm: np.ndarray) -> np.ndarray:
-    """Compute steady-state DF2T initial states per biquad for a unit step input."""
-    n_sec = sos_norm.shape[0]
-    zi = np.zeros((n_sec, 2), dtype=np.float64)
-    scale = 1.0
-    for k in range(n_sec):
-        b0, b1, b2, _a0, a1, a2 = [float(v) for v in sos_norm[k]]
-        denom = 1.0 + a1 + a2
-        if abs(denom) > 1e-12:
-            y_ss = (b0 + b1 + b2) / denom
-            zi[k, 0] = (y_ss - b0) * scale
-            zi[k, 1] = (b2 - a2 * y_ss) * scale
-            scale *= y_ss
-        else:
-            zi[k, 0] = 0.0
-            zi[k, 1] = 0.0
-            scale = 0.0
-    return zi
-
-
-def _sosfilt_df2t(
-    sos_norm: np.ndarray,
-    x: np.ndarray,
-    zi: Optional[np.ndarray] = None,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Run Direct Form II Transposed cascaded biquad filtering on 1D array x."""
-    x_arr = np.asarray(x, dtype=np.float64)
-    n_sec = sos_norm.shape[0]
-    zf = np.zeros((n_sec, 2), dtype=np.float64) if zi is None else np.asarray(zi, dtype=np.float64).copy()
-    if x_arr.size == 0 or n_sec == 0:
-        return x_arr.copy(), zf
-
-    work = x_arr.tolist()
-    n = len(work)
-    for k in range(n_sec):
-        b0, b1, b2, _a0, a1, a2 = [float(v) for v in sos_norm[k]]
-        z1 = float(zf[k, 0])
-        z2 = float(zf[k, 1])
-        y_list = [0.0] * n
-        for i in range(n):
-            xn = work[i]
-            yn = b0 * xn + z1
-            z1 = b1 * xn - a1 * yn + z2
-            z2 = b2 * xn - a2 * yn
-            y_list[i] = yn
-        work = y_list
-        zf[k, 0] = z1
-        zf[k, 1] = z2
-
-    return np.asarray(work, dtype=np.float64), zf
-
-
 def sosfilt(
     sos: Union[Sequence[Sequence[float]], np.ndarray],
     x: Union[Sequence[float], np.ndarray],
 ) -> np.ndarray:
-    """Filter 1D signal x using cascaded Second-Order Sections (Direct Form II Transposed)."""
+    """Filter 1D signal x using cascaded Second-Order Sections via ``scipy.signal.sosfilt``."""
     x_arr = np.asarray(x, dtype=np.float64)
     if x_arr.ndim != 1:
         raise ValueError(f"sosfilt expects a 1D input array, got shape {x_arr.shape}")
     sos_norm = _normalize_sos(sos)
     if x_arr.size == 0 or sos_norm.shape[0] == 0:
         return x_arr.copy()
-    y, _ = _sosfilt_df2t(sos_norm, x_arr)
-    return y
+    return np.asarray(signal.sosfilt(sos_norm, x_arr), dtype=np.float64)
 
 
 def sosfiltfilt(
@@ -493,7 +418,7 @@ def sosfiltfilt(
     x: Union[Sequence[float], np.ndarray],
     padlen: Optional[int] = None,
 ) -> np.ndarray:
-    """Zero-phase forward-backward filtering using SOS with odd-reflection edge padding."""
+    """Zero-phase forward-backward filtering using ``scipy.signal.sosfiltfilt``."""
     x_arr = np.asarray(x, dtype=np.float64)
     if x_arr.ndim != 1:
         raise ValueError(f"sosfiltfilt expects a 1D input array, got shape {x_arr.shape}")
@@ -507,42 +432,15 @@ def sosfiltfilt(
     else:
         pad = max(0, int(padlen))
     pad = min(pad, n - 1)
-
-    if pad > 0:
-        left = 2.0 * x_arr[0] - x_arr[1 : pad + 1][::-1]
-        right = 2.0 * x_arr[-1] - x_arr[:-1][::-1][:pad]
-        x_ext = np.concatenate([left, x_arr, right])
-    else:
-        x_ext = x_arr
-
-    zi_unit = _sosfilt_zi(sos_norm)
-    y_fwd, _ = _sosfilt_df2t(sos_norm, x_ext, zi_unit * float(x_ext[0]))
-    y_rev = y_fwd[::-1]
-    y_bwd, _ = _sosfilt_df2t(sos_norm, y_rev, zi_unit * float(y_rev[0]))
-    out = y_bwd[::-1][pad : pad + n].copy()
-    return out
+    return np.asarray(
+        signal.sosfiltfilt(sos_norm, x_arr, padtype="odd", padlen=pad),
+        dtype=np.float64,
+    )
 
 
 def _apply_direct_iir_array(a: np.ndarray, b: np.ndarray, work: np.ndarray) -> np.ndarray:
-    """Apply direct-form difference equation to 1D array work."""
-    na = a.size
-    nb = b.size
-    y = np.zeros_like(work)
-    work_list = work.tolist()
-    a_list = a.tolist()
-    b_list = b.tolist()
-    y_list = [0.0] * len(work_list)
-    for idx in range(len(work_list)):
-        acc = 0.0
-        for i in range(min(na, idx + 1)):
-            acc += a_list[i] * work_list[idx - i]
-        for j in range(1, min(nb, idx + 1)):
-            acc -= b_list[j] * y_list[idx - j]
-        if abs(acc) < 1e-300:
-            acc = 0.0
-        y_list[idx] = acc
-    y[:] = y_list
-    return y
+    """Apply direct-form difference equation to 1D array work via ``scipy.signal.lfilter``."""
+    return np.asarray(signal.lfilter(a, b, work), dtype=np.float64)
 
 
 def apply_recursive_filter(
@@ -617,49 +515,19 @@ def _butterworth_splane(
     w1: float,
     w2: float,
 ) -> Tuple[List[complex], List[complex], float]:
-    """Construct continuous s-plane (zeros, poles, norm) for Butterworth LP/HP/BP/BS."""
-    proto_poles = [
-        cmath_exp_j(math.pi * (0.5 + (2 * k + 1) / (2.0 * order)))
-        for k in range(order)
-    ]
-    s_zeros: List[complex] = []
-    s_poles: List[complex] = []
-    norm = 1.0
-
-    if ftype in ("LP", "LOWPASS"):
-        s_poles = [p * w1 for p in proto_poles]
-        norm = float(w1 ** order)
-    elif ftype in ("HP", "HIGHPASS"):
-        s_zeros = [0j] * order
-        s_poles = [w1 / p for p in proto_poles]
-        norm = 1.0
-    elif ftype in ("BP", "BANDPASS"):
-        bw = w2 - w1
-        w0_sq = w1 * w2
-        s_zeros = [0j] * order
-        for p in proto_poles:
-            bh = 0.5 * bw * p
-            disc = cmath_sqrt(bh * bh - w0_sq)
-            s_poles.append(bh + disc)
-            s_poles.append(bh - disc)
-        norm = float(bw ** order)
-    elif ftype in ("BS", "BANDSTOP", "BR"):
-        bw = w2 - w1
-        w0 = math.sqrt(w1 * w2)
-        w0_sq = w1 * w2
-        for _ in range(order):
-            s_zeros.append(complex(0.0, w0))
-            s_zeros.append(complex(0.0, -w0))
-        for p in proto_poles:
-            bh = 0.5 * bw / p
-            disc = cmath_sqrt(bh * bh - w0_sq)
-            s_poles.append(bh + disc)
-            s_poles.append(bh - disc)
-        norm = 1.0
+    """Construct continuous s-plane (zeros, poles, norm) for Butterworth LP/HP/BP/BS via SciPy."""
+    ft = ftype.strip().upper()
+    if ft in ("LP", "LOWPASS"):
+        z, p, k = signal.butter(order, w1, btype="lowpass", analog=True, output="zpk")
+    elif ft in ("HP", "HIGHPASS"):
+        z, p, k = signal.butter(order, w1, btype="highpass", analog=True, output="zpk")
+    elif ft in ("BP", "BANDPASS"):
+        z, p, k = signal.butter(order, [w1, w2], btype="bandpass", analog=True, output="zpk")
+    elif ft in ("BS", "BANDSTOP", "BR"):
+        z, p, k = signal.butter(order, [w1, w2], btype="bandstop", analog=True, output="zpk")
     else:
         raise ValueError(f"Unknown Butterworth filter type: {ftype}")
-
-    return s_zeros, s_poles, norm
+    return [complex(v) for v in z], [complex(v) for v in p], float(k)
 
 
 def butterworth_sos(
@@ -669,13 +537,7 @@ def butterworth_sos(
     freq_hi: float = 5.0,
     dt: float = 0.05,
 ) -> np.ndarray:
-    """Design a digital Butterworth filter directly as cascaded Second-Order Sections (SOS).
-
-    Analog prototype poles are paired into complex-conjugate pairs (plus the real pole
-    for odd orders), and each section is individually bilinear-transformed so that orders
-    up to 16 (and narrow bandpass designs) remain strictly inside the unit circle without
-    high-order polynomial expansion.
-    """
+    """Design a digital Butterworth filter as Second-Order Sections (SOS) via ``scipy.signal.butter``."""
     ftype = filter_type.strip().upper()
     if ftype not in ("LP", "LOWPASS", "HP", "HIGHPASS", "BP", "BANDPASS", "BS", "BANDSTOP", "BR"):
         raise ValueError(f"Unknown Butterworth filter type: {filter_type}")
@@ -684,10 +546,7 @@ def butterworth_sos(
     order = max(1, min(16, int(order)))
 
     nyq = 0.5 / dt
-    c = 2.0 / dt
-    m_pairs = order // 2
-    has_real = (order % 2) == 1
-    sections: List[List[float]] = []
+    fs = 1.0 / dt
 
     if ftype in ("LP", "LOWPASS"):
         f_req = float(freq_lo)
@@ -698,28 +557,9 @@ def butterworth_sos(
                 stacklevel=2,
             )
         f1 = max(1e-4, min(f_req, 0.99 * nyq))
-        w1 = c * math.tan(math.pi * f1 * dt)
-        w1_sq = w1 * w1
-        if has_real:
-            a0 = c + w1
-            b0 = w1 / a0
-            sections.append([b0, b0, 0.0, 1.0, (w1 - c) / a0, 0.0])
-        for k in range(m_pairs - 1, -1, -1):
-            theta = math.pi * (0.5 + (2 * k + 1) / (2.0 * order))
-            p_re = math.cos(theta)
-            alpha = -2.0 * w1 * p_re
-            a0 = c * c + alpha * c + w1_sq
-            b0 = w1_sq / a0
-            sections.append([
-                b0,
-                2.0 * b0,
-                b0,
-                1.0,
-                2.0 * (w1_sq - c * c) / a0,
-                (c * c - alpha * c + w1_sq) / a0,
-            ])
+        return np.asarray(signal.butter(order, f1, btype="lowpass", output="sos", fs=fs), dtype=np.float64)
 
-    elif ftype in ("HP", "HIGHPASS"):
+    if ftype in ("HP", "HIGHPASS"):
         f_req = float(freq_lo)
         if f_req > 0.99 * nyq:
             warnings.warn(
@@ -728,120 +568,20 @@ def butterworth_sos(
                 stacklevel=2,
             )
         f1 = max(1e-4, min(f_req, 0.99 * nyq))
-        w1 = c * math.tan(math.pi * f1 * dt)
-        w1_sq = w1 * w1
-        c_sq = c * c
-        if has_real:
-            a0 = c + w1
-            b0 = c / a0
-            sections.append([b0, -b0, 0.0, 1.0, (w1 - c) / a0, 0.0])
-        for k in range(m_pairs - 1, -1, -1):
-            theta = math.pi * (0.5 + (2 * k + 1) / (2.0 * order))
-            p_re = math.cos(theta)
-            alpha = -2.0 * w1 * p_re
-            a0 = c_sq + alpha * c + w1_sq
-            b0 = c_sq / a0
-            sections.append([
-                b0,
-                -2.0 * b0,
-                b0,
-                1.0,
-                2.0 * (w1_sq - c_sq) / a0,
-                (c_sq - alpha * c + w1_sq) / a0,
-            ])
+        return np.asarray(signal.butter(order, f1, btype="highpass", output="sos", fs=fs), dtype=np.float64)
 
-    elif ftype in ("BP", "BANDPASS"):
-        f_lo_in = min(float(freq_lo), float(freq_hi))
-        f_hi_in = max(float(freq_lo), float(freq_hi))
-        if f_lo_in > 0.985 * nyq or f_hi_in > 0.99 * nyq:
-            warnings.warn(
-                f"Butterworth {ftype} corner frequencies ({f_lo_in:.4g}, {f_hi_in:.4g}) Hz clamped below Nyquist ({nyq:.4g} Hz)",
-                UserWarning,
-                stacklevel=2,
-            )
-        f1 = max(1e-4, min(f_lo_in, 0.985 * nyq))
-        f2 = max(f1 + 1e-4, min(f_hi_in, 0.99 * nyq))
-        w1 = c * math.tan(math.pi * f1 * dt)
-        w2 = c * math.tan(math.pi * f2 * dt)
-        bw = w2 - w1
-        w0_sq = w1 * w2
-        c_sq = c * c
-
-        def _bp_biquad(alpha: float, beta: float) -> List[float]:
-            a0 = c_sq + alpha * c + beta
-            b0 = (bw * c) / a0
-            return [
-                b0,
-                0.0,
-                -b0,
-                1.0,
-                2.0 * (beta - c_sq) / a0,
-                (c_sq - alpha * c + beta) / a0,
-            ]
-
-        if has_real:
-            sections.append(_bp_biquad(bw, w0_sq))
-        for k in range(m_pairs - 1, -1, -1):
-            theta = math.pi * (0.5 + (2 * k + 1) / (2.0 * order))
-            p_k = complex(math.cos(theta), math.sin(theta))
-            bh = 0.5 * bw * p_k
-            disc = cmath.sqrt(bh * bh - w0_sq)
-            r_plus = bh + disc
-            r_minus = bh - disc
-            s_a = r_plus if abs(r_plus) >= abs(r_minus) else r_minus
-            s_b = w0_sq / s_a
-            for s_p in (s_a, s_b):
-                alpha = -2.0 * s_p.real
-                beta = s_p.real * s_p.real + s_p.imag * s_p.imag
-                sections.append(_bp_biquad(alpha, beta))
-
-    else:  # BS / BANDSTOP / BR
-        f_lo_in = min(float(freq_lo), float(freq_hi))
-        f_hi_in = max(float(freq_lo), float(freq_hi))
-        if f_lo_in > 0.985 * nyq or f_hi_in > 0.99 * nyq:
-            warnings.warn(
-                f"Butterworth {ftype} corner frequencies ({f_lo_in:.4g}, {f_hi_in:.4g}) Hz clamped below Nyquist ({nyq:.4g} Hz)",
-                UserWarning,
-                stacklevel=2,
-            )
-        f1 = max(1e-4, min(f_lo_in, 0.985 * nyq))
-        f2 = max(f1 + 1e-4, min(f_hi_in, 0.99 * nyq))
-        w1 = c * math.tan(math.pi * f1 * dt)
-        w2 = c * math.tan(math.pi * f2 * dt)
-        bw = w2 - w1
-        w0_sq = w1 * w2
-        c_sq = c * c
-
-        def _bs_biquad(alpha: float, beta: float) -> List[float]:
-            a0 = c_sq + alpha * c + beta
-            b0 = (c_sq + w0_sq) / a0
-            b1 = 2.0 * (w0_sq - c_sq) / a0
-            return [
-                b0,
-                b1,
-                b0,
-                1.0,
-                2.0 * (beta - c_sq) / a0,
-                (c_sq - alpha * c + beta) / a0,
-            ]
-
-        if has_real:
-            sections.append(_bs_biquad(bw, w0_sq))
-        for k in range(m_pairs - 1, -1, -1):
-            theta = math.pi * (0.5 + (2 * k + 1) / (2.0 * order))
-            p_k = complex(math.cos(theta), math.sin(theta))
-            bh = 0.5 * bw / p_k
-            disc = cmath.sqrt(bh * bh - w0_sq)
-            r_plus = bh + disc
-            r_minus = bh - disc
-            s_a = r_plus if abs(r_plus) >= abs(r_minus) else r_minus
-            s_b = w0_sq / s_a
-            for s_p in (s_a, s_b):
-                alpha = -2.0 * s_p.real
-                beta = s_p.real * s_p.real + s_p.imag * s_p.imag
-                sections.append(_bs_biquad(alpha, beta))
-
-    return np.asarray(sections, dtype=np.float64)
+    f_lo_in = min(float(freq_lo), float(freq_hi))
+    f_hi_in = max(float(freq_lo), float(freq_hi))
+    if f_lo_in > 0.985 * nyq or f_hi_in > 0.99 * nyq:
+        warnings.warn(
+            f"Butterworth {ftype} corner frequencies ({f_lo_in:.4g}, {f_hi_in:.4g}) Hz clamped below Nyquist ({nyq:.4g} Hz)",
+            UserWarning,
+            stacklevel=2,
+        )
+    f1 = max(1e-4, min(f_lo_in, 0.985 * nyq))
+    f2 = max(f1 + 1e-4, min(f_hi_in, 0.99 * nyq))
+    btype = "bandpass" if ftype in ("BP", "BANDPASS") else "bandstop"
+    return np.asarray(signal.butter(order, [f1, f2], btype=btype, output="sos", fs=fs), dtype=np.float64)
 
 
 def design_butterworth_stages(
@@ -894,18 +634,9 @@ def design_butterworth_stages(
 
 
 def _sos_to_direct_poly(sos: np.ndarray) -> Tuple[List[float], List[float]]:
-    """Convolve low-order SOS biquads into direct-form polynomials (used only for order <= 4)."""
-    num = np.array([1.0], dtype=np.float64)
-    den = np.array([1.0], dtype=np.float64)
-    for row in sos:
-        b = np.array([row[0], row[1], row[2]], dtype=np.float64)
-        a = np.array([row[3], row[4], row[5]], dtype=np.float64)
-        if b[2] == 0.0 and a[2] == 0.0:
-            b = b[:2]
-            a = a[:2]
-        num = np.convolve(num, b)
-        den = np.convolve(den, a)
-    return list(num), list(den)
+    """Convolve low-order SOS biquads into direct-form polynomials via ``scipy.signal.sos2tf``."""
+    b, a = signal.sos2tf(sos)
+    return [float(v) for v in b], [float(v) for v in a]
 
 
 def _bilinear_stage_from_butter(
@@ -931,16 +662,6 @@ def _bilinear_stage_from_butter(
         sos=sos_arr.tolist(),
         comment=f"BUTTER_REC_{ftype}_{order}_{freq_lo}_{freq_hi}",
     )
-
-
-def cmath_exp_j(theta: float) -> complex:
-    return complex(math.cos(theta), math.sin(theta))
-
-
-def cmath_sqrt(z: complex) -> complex:
-    import cmath
-
-    return cmath.sqrt(z)
 
 
 def load_named_filter(
@@ -1286,6 +1007,74 @@ def autocut_trace(
     return out_tr
 
 
+def restitute_trace_obspy(
+    tr: Trace,
+    output: str = "VEL",
+    pre_filt: Optional[Tuple[float, float, float, float]] = None,
+    water_level: float = 60.0,
+    simulate_wood_anderson: bool = False,
+    inventory: Optional[Any] = None,
+) -> Trace:
+    """Restitute a Trace using ObsPy's full StationXML ``remove_response()`` (and optional Wood-Anderson simulation).
+
+    SHM stores trace data in nm/s (or nm). This converts back to raw counts using ``tr.calib``,
+    runs ObsPy ``remove_response`` (output in SI m/s or m), and converts back to SHM nm/s or nm.
+    When ``simulate_wood_anderson=True``, output is converted to Wood-Anderson mm (``WA_MM``).
+    """
+    from shm_app.io.obspy_bridge import shm_trace_to_obspy
+
+    obs_tr = shm_trace_to_obspy(tr, raw_counts=True)
+    resp = getattr(tr, "obspy_response", None)
+    if resp is not None:
+        obs_tr.stats.response = resp
+
+    if pre_filt is None and obs_tr.stats.npts > 8:
+        nyq = 0.5 / max(1e-6, float(tr.delta))
+        f1 = max(0.005, min(0.02, 0.05 * nyq))
+        f2 = max(f1 * 1.5, min(0.05, 0.1 * nyq))
+        f3 = max(f2 * 1.5, 0.85 * nyq)
+        f4 = max(f3 * 1.05, 0.98 * nyq)
+        pre_filt = (f1, f2, f3, f4)
+
+    obs_tr.detrend("demean")
+    obs_tr.taper(max_percentage=0.05, type="cosine")
+
+    if simulate_wood_anderson:
+        obs_tr.remove_response(
+            inventory=inventory,
+            output="VEL",
+            pre_filt=pre_filt,
+            water_level=water_level,
+        )
+        paz_wa = {
+            "poles": [-6.2831853 + 4.71238898j, -6.2831853 - 4.71238898j],
+            "zeros": [0j, 0j],
+            "gain": 1.0,
+            "sensitivity": 2080.0,
+        }
+        obs_tr.simulate(paz_remove=None, paz_simulate=paz_wa, water_level=water_level)
+        out_tr = tr.copy()
+        # ObsPy velocity (m/s) * 2080 -> WA displacement (m) * 1e3 -> WA_MM (mm)
+        out_tr.data = np.asarray(obs_tr.data, dtype=np.float64) * 1e3
+        out_tr.filter_name = "WOODAND"
+        out_tr.extra_headers["ampl_unit"] = "WA_MM"
+        out_tr.extra_headers["wa_static_gain"] = 2080.0
+        return out_tr
+
+    obs_tr.remove_response(
+        inventory=inventory,
+        output=output.upper(),
+        pre_filt=pre_filt,
+        water_level=water_level,
+    )
+    out_tr = tr.copy()
+    out_tr.extra_headers.pop("ampl_unit", None)
+    out_tr.extra_headers.pop("wa_static_gain", None)
+    out_tr.data = np.asarray(obs_tr.data, dtype=np.float64) * 1e9  # SI m -> nm
+    out_tr.filter_name = "DISPLACE" if output.upper() == "DISP" else "RESTITUTE"
+    return out_tr
+
+
 def filter_trace(
     tr: Trace,
     filter_expr: str,
@@ -1297,6 +1086,20 @@ def filter_trace(
     zero_phase: bool = False,
 ) -> Trace:
     """Return a filtered copy of tr using filter_expr ('WWSSN_SP', 'BP 0.7 2.0 3', etc.)."""
+    expr_up = filter_expr.strip().upper()
+    if expr_up in ("RESTITUTE", "DISPLACE", "WOODAND"):
+        resp = getattr(tr, "obspy_response", None)
+        if resp is None and config is not None and hasattr(config, "get_obspy_response"):
+            resp = config.get_obspy_response(tr.network, tr.station, tr.locid, tr.channel3, tr.start_epoch)
+        if resp is not None:
+            tr_with_resp = tr.copy()
+            tr_with_resp.obspy_response = resp
+            if expr_up == "WOODAND":
+                return restitute_trace_obspy(tr_with_resp, simulate_wood_anderson=True)
+            if expr_up == "DISPLACE":
+                return restitute_trace_obspy(tr_with_resp, output="DISP")
+            return restitute_trace_obspy(tr_with_resp, output="VEL")
+
     stages = load_named_filter(
         filter_expr,
         stream=tr.stream_name,

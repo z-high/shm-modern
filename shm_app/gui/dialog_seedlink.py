@@ -28,7 +28,7 @@ class SeedLinkStreamDialog(QDialog):
         super().__init__(parent)
         self.live_coordinator = live_coordinator
         self.setWindowTitle("SeedLink v3.1 Live Waveform Stream")
-        self.resize(520, 260)
+        self.resize(520, 230)
 
         layout = QVBoxLayout(self)
 
@@ -57,9 +57,11 @@ class SeedLinkStreamDialog(QDialog):
         self.status_lbl = QLabel(f"Status: {getattr(live_coordinator, 'seedlink_status', 'idle')}")
         self.status_lbl.setStyleSheet("color: #58a6ff; font-family: Monospace;")
         layout.addWidget(self.status_lbl)
+        layout.addStretch(1)
 
         btn_h = QHBoxLayout()
         self.btn_start = QPushButton("Start Stream")
+        self.btn_start.setProperty("primary", True)
         self.btn_start.clicked.connect(self._on_start)
         self.btn_stop = QPushButton("Stop Stream")
         self.btn_stop.clicked.connect(self._on_stop)

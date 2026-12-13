@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
+from obspy.signal.trigger import classic_sta_lta, pk_baer
 
 from shm_app.core.models import PhasePick, Trace
 from shm_app.core.time_utils import format_sh_time
@@ -173,39 +174,39 @@ def pick_onset_baer_kradolfer(
         hits = np.where(cf[n_init:] >= cf_thr)[0]
         onset_idx = int(hits[0] + n_init) if hits.size > 0 else int(np.argmax(cf))
     else:
-        # Causal STA/LTA on Baer-Kradolfer characteristic function cf
+        # ObsPy Baer & Kradolfer (1987) picker with classic_sta_lta fallback
         n_sta = max(5, min(n // 8, int(round(1.5 / dt))))
         n_lta = max(n_sta * 4, min(n // 3, int(round(20.0 / dt))))
         if n_lta + n_sta >= n:
             n_sta = max(3, n // 10)
             n_lta = max(n_sta * 3, n // 3)
 
-        csum = np.concatenate(([0.0], np.cumsum(cf)))
-        # sta[j] = mean(cf[j + n_lta - n_sta : j + n_lta]), lta[j] = mean(cf[j : j + n_lta - n_sta])
-        n_bg = max(1, n_lta - n_sta)
-        sta = (csum[n_lta:] - csum[n_lta - n_sta : -n_sta]) / float(n_sta)
-        lta = (csum[n_lta - n_sta : -n_sta] - csum[: -n_lta]) / float(n_bg)
-        # Floor LTA slightly to avoid division by tiny quiet pauses
-        lta_floor = max(1e-30, 1e-4 * float(np.median(cf[cf > 0])) if np.any(cf > 0) else 1e-30)
-        amp_ratio = np.sqrt(sta / np.maximum(lta, lta_floor))
-
+        p_idx, _ = pk_baer(
+            y,
+            dt,
+            tdownmax=max(2, int(round(1.0 / dt))),
+            tupevent=max(2, int(round(0.5 / dt))),
+            thr1=max(10.0, float(thresh_sigma) * 3.0),
+            thr2=max(20.0, float(thresh_sigma) * 6.0),
+            preset_len=max(1, int(round(0.5 / dt))),
+            p_dur=max(2, int(round(1.0 / dt))),
+        )
+        cft = classic_sta_lta(cf, n_sta, n_lta)
+        amp_ratio = np.sqrt(np.maximum(cft, 0.0))
         peak_ratio = float(np.max(amp_ratio))
-        # Sustained trigger: require amplitude ratio above threshold AND a meaningful fraction of peak
-        trig_thr = max(2.2, 0.85 * float(thresh_sigma))
-        eff_thr = max(trig_thr, 0.30 * peak_ratio) if peak_ratio > 6.0 else trig_thr
-        # Require at least min_hold consecutive samples above threshold to reject 1-sample glitches
-        min_hold = max(2, min(n_sta // 2, int(round(0.4 / dt))))
-        above = (amp_ratio >= eff_thr).astype(np.int32)
-        if min_hold > 1 and above.size >= min_hold:
-            run_sum = np.convolve(above, np.ones(min_hold, dtype=np.int32), mode="valid")
-            sustained = np.where(run_sum >= min_hold)[0]
+        if 0 < p_idx < n:
+            trig_idx = int(p_idx)
         else:
-            sustained = np.where(above > 0)[0]
-
-        if sustained.size > 0:
-            trig_idx = int(sustained[0]) + n_lta - n_sta
-        else:
-            trig_idx = int(np.argmax(amp_ratio)) + n_lta - n_sta
+            trig_thr = max(2.2, 0.85 * float(thresh_sigma))
+            eff_thr = max(trig_thr, 0.30 * peak_ratio) if peak_ratio > 6.0 else trig_thr
+            min_hold = max(2, min(n_sta // 2, int(round(0.4 / dt))))
+            above = (amp_ratio >= eff_thr).astype(np.int32)
+            if min_hold > 1 and above.size >= min_hold:
+                run_sum = np.convolve(above, np.ones(min_hold, dtype=np.int32), mode="valid")
+                sustained = np.where(run_sum >= min_hold)[0]
+            else:
+                sustained = np.where(above > 0)[0]
+            trig_idx = int(sustained[0]) if sustained.size > 0 else int(np.argmax(amp_ratio))
 
         # Maeda (1985) vectorized O(N) AIC onset refinement in a window around trig_idx
         pre_pad = min(trig_idx, max(n_sta * 2, int(round(10.0 / dt))))

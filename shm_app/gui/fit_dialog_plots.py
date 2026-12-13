@@ -692,6 +692,15 @@ class _FitDialogPlotsMixin:
             colors=["#e6edf3", "#1f6feb"],
             zorder=1,
         )
+        # Draw HASH/SKHASH acceptable mechanism ensemble cloud if available
+        acc_planes = fm_result.get("acceptable_planes") or []
+        if isinstance(acc_planes, (list, tuple)) and len(acc_planes) > 1:
+            from shm_app.seismology.focal_mechanism import _nodal_plane_curve_xy
+
+            for cand in acc_planes[:25]:
+                if isinstance(cand, (list, tuple)) and len(cand) >= 2:
+                    cx, cy = _nodal_plane_curve_xy(float(cand[0]), float(cand[1]), n_pts=91)
+                    ax_bb.plot(cx, cy, color="#8b949e", alpha=0.22, linewidth=0.6, zorder=1.5)
         ax_bb.plot(bb["plane1_x"], bb["plane1_y"], color="#0d1117", linewidth=1.5, zorder=2)
         ax_bb.plot(bb["plane2_x"], bb["plane2_y"], color="#0d1117", linewidth=1.5, zorder=2)
         ax_bb.add_patch(Circle((0.0, 0.0), 1.0, fill=False, edgecolor="#8b949e", linewidth=1.6, zorder=3))
@@ -737,11 +746,23 @@ class _FitDialogPlotsMixin:
             fontsize=8,
         )
         summary_parts = [f"NP1 ({strike:.1f}°, {dip:.1f}°, {rake:.1f}°) | NP2 ({s2:.1f}°, {d2:.1f}°, {r2:.1f}°)"]
+        qual = fm_result.get("quality")
+        unc = fm_result.get("fault_plane_uncertainty")
+        stdr = fm_result.get("stdr")
+        if qual:
+            q_str = f"Q: {qual}"
+            if unc is not None and float(unc) > 0.0:
+                q_str += f" (±{float(unc):.0f}°)"
+            summary_parts.append(q_str)
+        if stdr is not None and float(stdr) > 0.0:
+            summary_parts.append(f"STDR: {float(stdr):.2f}")
         if misfit_ratio is not None:
             if n_obs is not None and n_misfit is not None:
                 summary_parts.append(f"Misfit: {int(n_misfit)}/{int(n_obs)} ({float(misfit_ratio):.2%})")
             else:
                 summary_parts.append(f"Misfit: {float(misfit_ratio):.2%}")
+        if "dc_pct" in fm_result:
+            summary_parts.append(f"DC: {float(fm_result['dc_pct']):.0f}%")
         self.lbl_fm_summary.setText(" | ".join(summary_parts))
 
         safe_tight_layout(self.fig_beachball, self.canvas_beachball)
@@ -829,6 +850,12 @@ class _FitDialogPlotsMixin:
             )
 
         if any(v is not None for v in (baz, inc, rect, plan, rms_pol, sig_th, sig_ph)):
+            if hasattr(self, "_tab5_left_box"):
+                self._tab5_left_box.setTitle("Particle Motion Hodograms (Green -> Red Time Gradient)")
+                self._tab5_right_box.setTitle("Polarization Metrics, Confidence Cones && Beachball")
+                self.canvas_pol.setVisible(True)
+                self.lbl_fm_details.setVisible(False)
+                self.lbl_pol_metrics.setVisible(True)
             baz_s = f"{float(baz):.1f}°" if baz is not None else "--"
             inc_s = f"{float(inc):.1f}°" if inc is not None else "--"
             sth_s = f"{float(sig_th):.2f}°" if sig_th is not None else "--"
@@ -845,11 +872,61 @@ class _FitDialogPlotsMixin:
                 f"Confidence Cones (σ_θ, σ_φ): ({sth_s}, {sph_s})"
             )
         elif result.fit_type == FitType.FOCAL_MECHANISM:
-            self.lbl_pol_metrics.setText(
-                "Mode: First-Motion Focal Mechanism\n"
-                "See Beachball panel below & Residuals in Tab 2."
-            )
+            fm_info = ctx.get("focal_mechanism") if isinstance(ctx.get("focal_mechanism"), dict) else {}
+            s1 = float(fm_info.get("strike", 0.0))
+            d1 = float(fm_info.get("dip", 0.0))
+            r1 = float(fm_info.get("rake", 0.0))
+            s2 = float(fm_info.get("strike2", 0.0))
+            d2 = float(fm_info.get("dip2", 0.0))
+            r2 = float(fm_info.get("rake2", 0.0))
+            lines = [
+                f"Solver         : {fm_info.get('solver', 'SKHASH + Pyrocko')}",
+                f"HASH Quality   : {fm_info.get('quality', '--')}   |   Prob: {float(fm_info.get('prob_mech', 0.0)):.2f}   |   STDR: {float(fm_info.get('stdr', 0.0)):.2f}",
+                f"Uncertainty    : ±{float(fm_info.get('fault_plane_uncertainty', 0.0)):.1f}° (Aux: ±{float(fm_info.get('aux_plane_uncertainty', 0.0)):.1f}°)",
+                "",
+                f"Nodal Plane 1  : Strike {s1:5.1f}°   Dip {d1:4.1f}°   Rake {r1:6.1f}°",
+                f"Nodal Plane 2  : Strike {s2:5.1f}°   Dip {d2:4.1f}°   Rake {r2:6.1f}°",
+            ]
+            axes_d = fm_info.get("axes")
+            if isinstance(axes_d, dict) and "P" in axes_d and "T" in axes_d:
+                p_tr, p_pl = axes_d["P"]
+                t_tr, t_pl = axes_d["T"]
+                b_tr, b_pl = axes_d.get("B", (0.0, 0.0))
+                lines.append(
+                    f"Principal Axes : P ({p_tr:5.1f}°, {p_pl:4.1f}°) | T ({t_tr:5.1f}°, {t_pl:4.1f}°) | B ({b_tr:5.1f}°, {b_pl:4.1f}°)"
+                )
+            mt_d = fm_info.get("moment_tensor")
+            if isinstance(mt_d, dict) and "m_use" in mt_d:
+                mu = mt_d["m_use"]
+                mn = mt_d.get("m_ned", {})
+                lines.extend([
+                    "",
+                    f"Decomposition  : DC {mt_d.get('dc_pct', 100.0):.1f}%  |  CLVD {mt_d.get('clvd_pct', 0.0):.1f}%  |  ISO {mt_d.get('iso_pct', 0.0):.1f}%",
+                    f"Scalar Moment  : M0 = {float(mt_d.get('scalar_moment', 0.0)):.3e} N·m   (Mw = {float(mt_d.get('mw', 0.0)):.2f})",
+                    f"MT (USE/GCMT)  : Mrr={mu['mrr']:+.3e}  Mtt={mu['mtt']:+.3e}  Mpp={mu['mpp']:+.3e}",
+                    f"                 Mrt={mu['mrt']:+.3e}  Mrp={mu['mrp']:+.3e}  Mtp={mu['mtp']:+.3e}",
+                ])
+                if mn:
+                    lines.extend([
+                        f"MT (NED)       : Mnn={mn['mnn']:+.3e}  Mee={mn['mee']:+.3e}  Mdd={mn['mdd']:+.3e}",
+                        f"                 Mne={mn['mne']:+.3e}  Mnd={mn['mnd']:+.3e}  Med={mn['med']:+.3e}",
+                    ])
+            detail_txt = "\n".join(lines)
+            if hasattr(self, "_tab5_left_box"):
+                self._tab5_left_box.setTitle("SKHASH && Pyrocko Moment Tensor")
+                self._tab5_right_box.setTitle("Focal Mechanism Beachball")
+                self.canvas_pol.setVisible(False)
+                self.lbl_fm_details.setText(detail_txt)
+                self.lbl_fm_details.setVisible(True)
+                self.lbl_pol_metrics.setVisible(False)
+            self.lbl_pol_metrics.setText(detail_txt)
         else:
+            if hasattr(self, "_tab5_left_box"):
+                self._tab5_left_box.setTitle("Particle Motion Hodograms (Green -> Red Time Gradient)")
+                self._tab5_right_box.setTitle("Polarization Metrics, Confidence Cones && Beachball")
+                self.canvas_pol.setVisible(True)
+                self.lbl_fm_details.setVisible(False)
+                self.lbl_pol_metrics.setVisible(True)
             self.lbl_pol_metrics.setText(
                 "Backazimuth (BAZ): --\nIncidence Angle: --\nRectilinearity: --\nPlanarity: --\n"
                 "Trajectory RMS: --\nConfidence Cones (σ_θ, σ_φ): --"

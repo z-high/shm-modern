@@ -190,7 +190,7 @@ class TestPolarizationDiagnostics(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported_roots.add(node.module.split(".")[0])
 
-        forbidden = ("PyQt6", "scipy", "obspy")
+        forbidden = ("PyQt6",)
         self.assertTrue(
             imported_roots.isdisjoint(forbidden),
             f"Forbidden imports in polarization.py AST: {imported_roots.intersection(forbidden)}",
@@ -200,7 +200,7 @@ class TestPolarizationDiagnostics(unittest.TestCase):
         probe = (
             "import sys; "
             "import shm_app.processing.polarization; "
-            "bad = [m for m in ('PyQt6', 'scipy', 'obspy') if m in sys.modules]; "
+            "bad = [m for m in ('PyQt6',) if m in sys.modules]; "
             "assert not bad, f'Forbidden modules loaded: {bad}'"
         )
         proc = subprocess.run(

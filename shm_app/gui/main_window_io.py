@@ -133,6 +133,8 @@ class _MainWindowIOMixin:
                         tr.lon = float(ch_meta.longitude)
                     if ch_meta.sensor_description:
                         tr.instype = ch_meta.sensor_description
+                    if getattr(ch_meta, "obspy_response", None) is not None:
+                        tr.obspy_response = ch_meta.obspy_response
                     tr.extra_headers["azimuth"] = float(ch_meta.azimuth)
                     tr.extra_headers["dip"] = float(ch_meta.dip)
                     tr.extra_headers["station_lat"] = float(tr.lat)

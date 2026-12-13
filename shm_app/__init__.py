@@ -11,7 +11,11 @@ if "MPLCONFIGDIR" not in os.environ:
 
 
 def resolve_default_shm_root() -> str:
-    """Resolve the SHM reference root directory containing inputs/, filter/, and data-examples/."""
+    """Resolve the SHM reference root directory containing inputs/, filter/, and data-examples/.
+
+    Uses ``SHM_ROOT`` from the environment when set; otherwise defaults to the
+    bundled ``sh/`` directory inside ``shm-modern`` (with legacy external fallbacks).
+    """
     env_root = os.environ.get("SHM_ROOT", "").strip()
     if env_root:
         return os.path.expanduser(env_root)

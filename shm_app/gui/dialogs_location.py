@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDoubleSpinBox,
     QHBoxLayout,
@@ -27,7 +28,12 @@ from shm_app.core.models import AnalysisParamSet, PhasePick
 from shm_app.gui.dialog_event_summary import EventSummaryDialog
 from shm_app.gui.help_texts import register_tutorial_help
 from shm_app.gui.ui_helpers import apply_c_locale, disable_button_autodefault
-from shm_app.seismology.array_loc import locate_network_geiger
+from shm_app.seismology.array_loc import (
+    is_nonlinloc_available,
+    is_traveltime_phase,
+    locate_network_geiger,
+    locate_network_nonlinloc,
+)
 from shm_app.seismology.geodesy import sphere_diff
 
 
@@ -45,15 +51,31 @@ class NetworkLocationDialog(QDialog):
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Multi-Station Network Location (Geiger / LocSAT)")
-        self.resize(740, 460)
-        self.picks = picks
+        self.setWindowTitle("Multi-Station Network Location (NonLinLoc / Geiger)")
+        self.resize(780, 490)
+        self.picks = [pk for pk in picks if is_traveltime_phase(pk.name)]
         self.config = config or get_config()
         self.result_param: Optional[AnalysisParamSet] = None
         self._excluded_stations: List[str] = []
         self._last_outlier_stations: List[str] = []
 
         layout = QVBoxLayout(self)
+
+        solver_h = QHBoxLayout()
+        self.solver_combo = QComboBox()
+        if is_nonlinloc_available():
+            self.solver_combo.addItem("NonLinLoc (OctTree / EDT)", "NONLINLOC")
+        self.solver_combo.addItem("Geiger / LocSAT (Iterative)", "GEIGER")
+        self.model_combo = QComboBox()
+        self.model_combo.addItems(["IASP91", "AK135", "LOCAL_CRUST"])
+        self.solver_combo.currentIndexChanged.connect(self._on_solver_changed)
+        solver_h.addWidget(QLabel("Solver:"))
+        solver_h.addWidget(self.solver_combo)
+        solver_h.addWidget(QLabel("Velocity Model:"))
+        solver_h.addWidget(self.model_combo)
+        solver_h.addStretch(1)
+        layout.addLayout(solver_h)
+        self._on_solver_changed()
 
         ctrl_h = QHBoxLayout()
         self.depth_spin = QDoubleSpinBox()
@@ -63,7 +85,8 @@ class NetworkLocationDialog(QDialog):
         self.chk_free_depth = QCheckBox("Solve for Free Depth")
         self.chk_robust = QCheckBox("Robust (Outlier-Resistant)")
         self.chk_robust.setChecked(True)
-        btn_solve = QPushButton("Run Iterative Location")
+        btn_solve = QPushButton("Run Location")
+        btn_solve.setProperty("primary", True)
         btn_solve.clicked.connect(self.run_location)
 
         ctrl_h.addWidget(QLabel("Starting / Fixed Depth:"))
@@ -85,12 +108,11 @@ class NetworkLocationDialog(QDialog):
             ["Station", "Comp", "Phase", "Onset Time", "Weight", "Dist (deg)", "Residual (s)"]
         )
         hdr = self.table.horizontalHeader()
-        for col in range(6):
+        for col in range(7):
             if col == 3:
-                hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+                hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
             else:
                 hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
         self._min_onset_width = (
             max(
                 self.table.fontMetrics().horizontalAdvance("02-NOV-2003_02:25:30.123"),
@@ -108,7 +130,7 @@ class NetworkLocationDialog(QDialog):
         self.btn_reset_exclusions = QPushButton("Reset Exclusions")
         self.btn_reset_exclusions.setEnabled(False)
         self.btn_reset_exclusions.clicked.connect(self._on_reset_exclusions)
-        btn_adopt = QPushButton("Adopt Solution to Parameter Box")
+        btn_adopt = QPushButton("Adopt to Event Parameters")
         btn_adopt.clicked.connect(self._on_adopt)
         btn_close = QPushButton("Close")
         btn_close.clicked.connect(self.accept)
@@ -127,6 +149,10 @@ class NetworkLocationDialog(QDialog):
 
         if self.picks:
             self.run_location()
+
+    def _on_solver_changed(self) -> None:
+        is_nll = self.solver_combo.currentData() == "NONLINLOC"
+        self.model_combo.setEnabled(is_nll)
 
     def _on_exclude_outliers(self) -> None:
         added = False
@@ -155,15 +181,28 @@ class NetworkLocationDialog(QDialog):
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            param, station_resids, diag = locate_network_geiger(
-                self.picks,
-                depth_km=self.depth_spin.value(),
-                free_depth=self.chk_free_depth.isChecked(),
-                config=self.config,
-                excluded_stations=self._excluded_stations or None,
-                return_diagnostics=True,
-                robust=self.chk_robust.isChecked(),
-            )
+            use_nll = self.solver_combo.currentData() == "NONLINLOC"
+            if use_nll:
+                param, station_resids, diag = locate_network_nonlinloc(
+                    self.picks,
+                    depth_km=self.depth_spin.value(),
+                    free_depth=self.chk_free_depth.isChecked(),
+                    config=self.config,
+                    excluded_stations=self._excluded_stations or None,
+                    return_diagnostics=True,
+                    robust=self.chk_robust.isChecked(),
+                    velocity_model=self.model_combo.currentText(),
+                )
+            else:
+                param, station_resids, diag = locate_network_geiger(
+                    self.picks,
+                    depth_km=self.depth_spin.value(),
+                    free_depth=self.chk_free_depth.isChecked(),
+                    config=self.config,
+                    excluded_stations=self._excluded_stations or None,
+                    return_diagnostics=True,
+                    robust=self.chk_robust.isChecked(),
+                )
             err_msg = (diag.context_data or {}).get("error") if diag is not None else None
             if err_msg or (diag is not None and not diag.converged and param.lat == 0.0 and param.lon == 0.0):
                 self.result_param = None
@@ -189,9 +228,14 @@ class NetworkLocationDialog(QDialog):
             rmse_txt = f"RMSE: {diag.rmse:.2f} s" if diag is not None else ""
             out_txt = f"   |   Outliers: {len(self._last_outlier_stations)}" if self._last_outlier_stations else ""
             excl_txt = f"   |   Excluded: {', '.join(self._excluded_stations)}" if self._excluded_stations else ""
+            solver_lbl = (
+                f"NonLinLoc ({self.model_combo.currentText()})"
+                if self.solver_combo.currentData() == "NONLINLOC"
+                else "Geiger/LocSAT"
+            )
             self.summary_lbl.setStyleSheet("color: #3fb950; font-weight: bold;")
             self.summary_lbl.setText(
-                f"Epicenter: {param.lat:+.3f} N, {param.lon:+.3f} E   |   Depth: {param.depth:.1f} km   |   "
+                f"[{solver_lbl}]  Epicenter: {param.lat:+.3f} N, {param.lon:+.3f} E   |   Depth: {param.depth:.1f} km   |   "
                 f"Origin: {param.origin}\nRegion: [{param.region_id}] {param.region_name}   |   {rmse_txt}{out_txt}{excl_txt}"
             )
             self.table.setRowCount(len(self.picks))

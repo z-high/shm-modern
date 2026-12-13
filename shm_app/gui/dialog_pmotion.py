@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import sys
 from typing import Dict, Optional
 import numpy as np
 
@@ -107,7 +106,7 @@ class ParticleMotionDialog(QDialog):
 
         self.fig = Figure(figsize=(8.0, 3.8), dpi=95, facecolor="#10141d")
         self.canvas = FigureCanvas(self.fig)
-        layout.addWidget(self.canvas)
+        layout.addWidget(self.canvas, 1)
 
         bot_h = QHBoxLayout()
         legend_lbl = QLabel("Trajectory Time Gradient: Green (Start) -> Yellow -> Red (End)")
@@ -115,6 +114,7 @@ class ParticleMotionDialog(QDialog):
         self.btn_emit_diag = QPushButton("Update Fit Diagnostics")
         self.btn_emit_diag.clicked.connect(self.emit_diagnostic)
         btn_adopt = QPushButton("Adopt Azimuth && Incidence")
+        btn_adopt.setProperty("primary", True)
         btn_adopt.clicked.connect(lambda: (self.adoptAngles.emit(self.az_spin.value(), self.inc_spin.value()), self.accept()))
         btn_close = QPushButton("Close")
         btn_close.clicked.connect(self.accept)

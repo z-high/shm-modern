@@ -24,8 +24,6 @@ from shm_app.core.time_utils import format_sh_time
 from shm_app.gui.canvas_helpers import (
     CURSOR_LOCK_MODES,
     MAGNIFIER_CURSOR_MODES,
-    _FALLBACK_OVERLAY_PALETTE,
-    _NAMED_OVERLAY_COLORS,
     _alloc_pixmap_for_widget,
     _build_trace_polygon,
     _draw_pick_uncertainty_interval,
@@ -70,6 +68,7 @@ class MainTraceCanvas(QWidget):
     amplitudeZoomChanged = pyqtSignal(float)  # global amplitude zoom factor
     viewChanged = pyqtSignal()  # time window changed by pan / history navigation
     mlWindowSelected = pyqtSignal(int, float, float)  # (trace_idx, rel_t_lo, rel_t_hi)
+    mlWindowDeleteRequested = pyqtSignal(int)  # trace_idx
     mlPickModeChanged = pyqtSignal(bool)  # True when 2-click ML amplitude mode is active
     magnifierEnabledChanged = pyqtSignal(bool)  # True when Magnifier window & selection are active
 
@@ -99,6 +98,7 @@ class MainTraceCanvas(QWidget):
         self.view_t_hi: Optional[float] = None
         self.title: str = "SeismicHandler Motif (SHM)"
         self.show_pick_error_bars: bool = True
+        self.show_theo_phases: bool = True
 
         # Magnifier window highlight state
         self.magnifier_enabled: bool = True
@@ -142,6 +142,7 @@ class MainTraceCanvas(QWidget):
 
         # Optional grouping of the Z/N/E components of one station into adjacent rows
         self.group_by_station: bool = False
+        self.color_by_component: bool = True
         self._group_ends: set = set()
 
         # Drag state for moving the yellow Magnifier window (length stays constant)
@@ -160,6 +161,9 @@ class MainTraceCanvas(QWidget):
         self.margin_bg_color = QColor("#171d29")
         self.grid_color = QColor("#252f42")
         self.trace_color = QColor("#58a6ff")
+        self.comp_z_color = QColor("#58a6ff")  # Vertical (Z / L) — Blue
+        self.comp_n_color = QColor("#39d3b8")  # North / Radial (N / 1 / R) — Teal
+        self.comp_e_color = QColor("#b392f0")  # East / Transverse (E / 2 / T) — Violet
         self.selected_trace_color = QColor("#ffa657")
         self.beam_trace_color = QColor("#3fb950")
         self.pick_color = QColor("#ff7b72")
@@ -353,6 +357,28 @@ class MainTraceCanvas(QWidget):
 
     def _slot_index(self, orig_idx: int) -> int:
         return next((i for i, (o, _) in enumerate(self.visible_indexed_traces()) if o == orig_idx), -1)
+
+    def set_color_by_component(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if val != self.color_by_component:
+            self.color_by_component = val
+            self.invalidate_cache()
+
+    def _component_color(self, tr: Trace) -> QColor:
+        if not self.color_by_component:
+            return self.trace_color
+        c = (tr.comp or "").strip().upper()
+        if c in ("N", "1", "R", "Q"):
+            return self.comp_n_color
+        if c in ("E", "2", "T"):
+            return self.comp_e_color
+        return self.comp_z_color
+
+    def set_show_theo_phases(self, show: bool) -> None:
+        val = bool(show)
+        if val != self.show_theo_phases:
+            self.show_theo_phases = val
+            self.invalidate_cache()
 
     def set_show_pick_error_bars(self, show: bool) -> None:
         val = bool(show)
@@ -554,9 +580,11 @@ class MainTraceCanvas(QWidget):
             self.title,
             self.cursor_lock_mode,
             self.show_pick_error_bars,
+            self.show_theo_phases,
             round(self.min_slot_h, 1),
             round(self.v_offset, 1),
             self.group_by_station,
+            self.color_by_component,
             tuple(
                 (
                     orig_idx,
@@ -792,11 +820,16 @@ class MainTraceCanvas(QWidget):
             painter.setPen(QPen(QColor("#21262d"), 0))
         painter.drawLine(QPointF(0, y_top + slot_h), QPointF(rect.right(), y_top + slot_h))
 
-        # Left margin label
+        # Left margin component color indicator & label
+        comp_col = self._component_color(tr)
+        if self.color_by_component and tr.station not in ("BEAM", "ALIGN", "SUM", "PWS"):
+            painter.fillRect(QRectF(0, y_top + 1, 3, max(1.0, slot_h - 2)), comp_col)
         if tr.selected:
-            painter.fillRect(QRectF(2, y_top + 1, self.MARGIN_LEFT - 4, slot_h - 2), QColor(255, 166, 87, 35))
+            painter.fillRect(QRectF(3, y_top + 1, self.MARGIN_LEFT - 5, slot_h - 2), QColor(255, 166, 87, 35))
         lbl_color = self.selected_trace_color if tr.selected else (
-            self.beam_trace_color if tr.station in ("BEAM", "ALIGN", "SUM", "PWS") else self.text_color
+            self.beam_trace_color if tr.station in ("BEAM", "ALIGN", "SUM", "PWS") else (
+                comp_col if self.color_by_component else self.text_color
+            )
         )
         painter.setPen(lbl_color)
         sel_mark = "*" if tr.selected else " "
@@ -898,7 +931,7 @@ class MainTraceCanvas(QWidget):
         )
 
         wf_color = self.selected_trace_color if tr.selected else (
-            self.beam_trace_color if tr.station in ("BEAM", "ALIGN", "SUM", "PWS") else self.trace_color
+            self.beam_trace_color if tr.station in ("BEAM", "ALIGN", "SUM", "PWS") else comp_col
         )
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(QPen(wf_color, 1.0))
@@ -906,7 +939,7 @@ class MainTraceCanvas(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
 
         # Draw theoretical arrivals
-        if tr.theo_picks:
+        if self.show_theo_phases and tr.theo_picks:
             theo_pen = QPen(self.theo_color, 0, Qt.PenStyle.DashLine)
             for ph_name, ph_ep in tr.theo_picks.items():
                 rel_ph = ph_ep + tr.display_offset - ref_ep
@@ -923,7 +956,7 @@ class MainTraceCanvas(QWidget):
                 if not pk.onset:
                     continue
                 rel_pk = pk.onset_epoch + tr.display_offset - ref_ep
-                if self.show_pick_error_bars:
+                if self.show_pick_error_bars and pk.name != "ML":
                     sigma = pk.sigma_t(tr.delta)
                     if rel_pk + sigma >= t_lo and rel_pk - sigma <= t_hi:
                         _draw_pick_uncertainty_interval(
@@ -1234,9 +1267,47 @@ class MainTraceCanvas(QWidget):
             self._right_moved = False
             self.update()
 
+    def ml_window_at(self, pos: QPointF) -> Optional[int]:
+        """Return trace_idx if pos lies inside a saved green ML amplitude window."""
+        rect = self.plot_rect()
+        if not rect.contains(pos):
+            return None
+        vis = self.visible_indexed_traces()
+        if not vis:
+            return None
+        slot_i = self.y_to_visible_slot(pos.y())
+        if not (0 <= slot_i < len(vis)):
+            return None
+        orig_idx, tr = vis[slot_i]
+        win = tr.extra_headers.get("ml_window")
+        if not (isinstance(win, (tuple, list)) and len(win) == 2):
+            return None
+        ref_ep = self.reference_epoch()
+        w_lo = float(win[0]) + tr.display_offset - ref_ep
+        w_hi = float(win[1]) + tr.display_offset - ref_ep
+        x0 = self.time_to_x(min(w_lo, w_hi))
+        x1 = self.time_to_x(max(w_lo, w_hi))
+        if (x0 - 3.0) <= pos.x() <= (x1 + 3.0):
+            return orig_idx
+        return None
+
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and event.position().x() >= self.MARGIN_LEFT:
             hit = self.pick_at(event.position())
+            if hit is not None and hit[1].name != "ML":
+                self._pick_drag = None
+                self._pick_drag_epoch = None
+                self._hover_pick = None
+                self.unsetCursor()
+                self.setToolTip("")
+                self.pickDeleteRequested.emit(hit[0], hit[1].name)
+                return
+            ml_idx = self.ml_window_at(event.position())
+            if ml_idx is not None:
+                self._ml_first_click = None
+                self._left_press_info = None
+                self.mlWindowDeleteRequested.emit(ml_idx)
+                return
             if hit is not None:
                 self._pick_drag = None
                 self._pick_drag_epoch = None

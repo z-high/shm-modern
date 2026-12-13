@@ -82,6 +82,32 @@ class _ProcessingCommandsMixin:
         tr.data = -tr.data
         return True
 
+    @staticmethod
+    def _component_sort_rank(tr: Trace) -> int:
+        c = (tr.comp or "").strip().upper()
+        if c in ("Z", "L", "0"):
+            return 0
+        if c in ("N", "R", "1", "Q"):
+            return 1
+        if c in ("E", "T", "2"):
+            return 2
+        return 3
+
+    def normalize_component_order(self) -> None:
+        """Keep current station order while sorting components within each station as Z, N, E."""
+        first_seen: Dict[str, int] = {}
+        for idx, tr in enumerate(self.traces):
+            key = (tr.station or "").strip().upper()
+            if key not in first_seen:
+                first_seen[key] = idx
+        self.traces.sort(
+            key=lambda t: (
+                first_seen.get((t.station or "").strip().upper(), 0),
+                self._component_sort_rank(t),
+                t.channel3,
+            )
+        )
+
     def sort_traces(self, by: str = "distance") -> None:
         if by == "distance":
             p = self.current_params
@@ -90,9 +116,22 @@ class _ProcessingCommandsMixin:
                     st = self.config.get_station(tr.station)
                     d, _, _ = sphere_diff(st.lat, st.lon, p.lat, p.lon)
                     tr.distance = d
-            self.traces.sort(key=lambda t: t.distance)
+            self.traces.sort(
+                key=lambda t: (
+                    round(float(t.distance), 6),
+                    (t.station or "").strip().upper(),
+                    self._component_sort_rank(t),
+                    t.channel3,
+                )
+            )
         else:
-            self.traces.sort(key=lambda t: (t.station, t.channel3))
+            self.traces.sort(
+                key=lambda t: (
+                    (t.station or "").strip().upper(),
+                    self._component_sort_rank(t),
+                    t.channel3,
+                )
+            )
 
 
     def _cmd_filter(self, args: List[str], quals: Dict[str, str]) -> str:
